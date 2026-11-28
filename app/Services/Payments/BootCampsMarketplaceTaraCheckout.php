@@ -74,7 +74,9 @@ final class BootCampsMarketplaceTaraCheckout
             'webHookUrl' => $webhookUrl,
         ]);
 
-        $url = $response['generalLink'] ?? null;
+        // Tara's hosted-link endpoint uses different field names across its
+        // documented responses. Success and the exact HTTPS host still gate redirect.
+        $url = $response['generalLink'] ?? $response['paymentUrl'] ?? $response['paymentLink'] ?? null;
         if ($this->success($response) && $this->isAllowedCheckoutUrl($url)) {
             DB::table(self::TABLE)->where('id', $attemptId)->update(['payment_url' => $url, 'updated_at' => now()]);
         }

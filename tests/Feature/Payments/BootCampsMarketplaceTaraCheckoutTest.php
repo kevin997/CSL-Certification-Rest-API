@@ -45,6 +45,24 @@ class BootCampsMarketplaceTaraCheckoutTest extends TestCase
         ]);
     }
 
+    public function test_accepts_only_authorized_successful_hosted_link_variants(): void
+    {
+        $allowed = 'https://taramoney.com/pay/fixture';
+        Http::fake([
+            self::PROVIDER.'/paymentlinks' => Http::sequence()
+                ->push(['status' => 'success', 'paymentUrl' => $allowed])
+                ->push(['status' => 'SUCCESS', 'paymentLink' => $allowed])
+                ->push(['status' => 'FAILURE', 'paymentLink' => $allowed])
+                ->push(['status' => 'SUCCESS', 'paymentUrl' => 'https://unrelated.example.test/pay/fixture']),
+        ]);
+        $service = app(BootCampsMarketplaceTaraCheckout::class);
+        $this->assertSame($allowed, $service->start(self::ATTEMPT, 600, 'XAF')['payment_url'] ?? null);
+        $this->assertSame($allowed, $service->start('37d861ad-3161-45fa-8233-907ed4cc053f', 600, 'XAF')['payment_url'] ?? null);
+        $this->assertSame('pending', $service->start('9469cb0b-f98c-44d6-acaa-7daca3692e82', 600, 'XAF')['status']);
+        $this->assertSame('pending', $service->start('c6d74468-7bdd-4b36-85e3-d36814a9f7d6', 600, 'XAF')['status']);
+        Http::assertSentCount(4);
+    }
+
     public function test_a_durable_attempt_uses_one_provider_session_and_verifies_exact_payment(): void
     {
         Http::fake([
