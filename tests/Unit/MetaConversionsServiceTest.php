@@ -73,14 +73,22 @@ class MetaConversionsServiceTest extends TestCase
         $this->assertSame([], $meta->browserPixels(null));
         Http::assertNothingSent();
     }
-    public function test_bootcamps_uses_only_the_verified_kursa_dataset_when_both_are_configured(): void
+
+    public function test_bootcamps_exposes_both_authorized_pixels_when_configured(): void
     {
         config([
             'services.meta_conversions.pixel_id' => '1636552768056179',
-            'services.meta_conversions.pixel_ids' => ['1517457506666848'],
+            'services.meta_conversions.pixel_ids' => ['1517457506666848', '999999'],
             'services.meta_conversions.attribution_hosts' => ['bootcamps.csl-brands.com'],
         ]);
         $meta = app(MetaConversionsService::class);
+        $this->assertSame(['1517457506666848', '1636552768056179'], $meta->browserPixels('https://bootcamps.csl-brands.com'));
+
+        config(['services.meta_conversions.attribution_pixel_id' => '1636552768056179']);
+        $this->assertSame(['1636552768056179'], $meta->browserPixels('https://bootcamps.csl-brands.com'));
+        config(['services.meta_conversions.attribution_pixel_id' => null]);
+
+        config(['services.meta_conversions.pixel_id' => null]);
         $this->assertSame(['1517457506666848'], $meta->browserPixels('https://bootcamps.csl-brands.com'));
 
         config(['services.meta_conversions.attribution_hosts' => ['other.csl-brands.com']]);

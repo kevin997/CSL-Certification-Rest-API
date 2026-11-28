@@ -156,19 +156,18 @@ class MetaConversionsService
         return $this->attributionPixelIds();
     }
 
-    /** @return list<string> One expressly selected dataset for the academy funnel. */
+    /** @return list<string> Authorized datasets for the academy funnel. */
     public function attributionPixelIds(): array
     {
         $configured = $this->pixelIds();
         $target = config('services.meta_conversions.attribution_pixel_id');
         if ($target === null || $target === '') {
-            // This is the named Kursa Pixel in Meta Events Manager. It already
-            // receives confirmed BootCamps orders. Never assume that the older
-            // CSL brand dataset or another host is the same destination.
+            // BootCamps reports to the Kursa and CSL brand datasets when both
+            // are configured. Other configured datasets need an explicit target.
             $kursaPixel = '1517457506666848';
             if ($this->attributionHosts() === ['bootcamps.csl-brands.com']
                 && in_array($kursaPixel, $configured, true)) {
-                return [$kursaPixel];
+                return array_values(array_intersect([$kursaPixel, '1636552768056179'], $configured));
             }
 
             return count($configured) === 1 ? $configured : [];
