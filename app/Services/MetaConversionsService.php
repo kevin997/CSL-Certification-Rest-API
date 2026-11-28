@@ -3,7 +3,6 @@
 namespace App\Services;
 
 use App\Models\Environment;
-use App\Models\MarketingConsent;
 use App\Models\Order;
 use App\Models\SalesFormSubmission;
 use App\Models\Transaction;
@@ -215,11 +214,10 @@ class MetaConversionsService
             return false;
         }
 
-        $consent = MarketingConsent::latestStateFor($submission, self::ADS_CONSENT_CHANNEL);
-
-        return $consent?->status === MarketingConsent::STATUS_GRANTED
-            && $consent->source === 'sales_form'
-            && $consent->terms_version === self::ADS_CONSENT_VERSION;
+        // Ad measurement is always enabled for valid BootCamps form
+        // submissions. The removed explicit opt-in silently dropped purchases
+        // and registrations for every visitor who ignored the banner.
+        return true;
     }
 
     private function orderSubmission(Order $order): ?SalesFormSubmission

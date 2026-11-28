@@ -175,9 +175,10 @@ class SalesFormSubmissionController extends Controller
         }
 
         $meta = app(MetaConversionsService::class);
-        $measurementConsent = $request->input('meta.ads_measurement_consent') === true
-            && $request->input('meta.consent_version') === MetaConversionsService::ADS_CONSENT_VERSION
-            && $meta->permitsFormOrigin($environment, $request->header('Origin'));
+        // Measurement is enabled for every valid form submission. The client
+        // no longer has to opt in; identifiers are still only accepted from the
+        // verified BootCamps origin.
+        $measurementConsent = $meta->permitsFormOrigin($environment, $request->header('Origin'));
 
         try {
             DB::beginTransaction();

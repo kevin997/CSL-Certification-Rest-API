@@ -2,7 +2,6 @@
 
 namespace App\Console\Commands;
 
-use App\Models\MarketingConsent;
 use App\Models\Order;
 use App\Models\SalesFormSubmission;
 use App\Models\Transaction;
@@ -53,17 +52,7 @@ class ReconcileMetaPurchases extends Command
                                     ->whereColumn('sales_form_submissions.user_id', 'orders.user_id')
                                     ->where('sales_form_submissions.status', '!=', SalesFormSubmission::STATUS_CANCELLED)
                                     ->whereHas('environment', fn ($environment) => $environment
-                                        ->whereNotNull('domain_verified_at')->whereIn('primary_domain', $meta->attributionHosts()))
-                                    ->whereHas('marketingConsents', fn ($consent) => $consent->withoutGlobalScopes()
-                                        ->where('marketing_consents.id', function ($latest) {
-                                            $latest->from('marketing_consents as recent_consent')->select('recent_consent.id')
-                                                ->whereColumn('recent_consent.sales_form_submission_id', 'sales_form_submissions.id')
-                                                ->whereColumn('recent_consent.environment_id', 'sales_form_submissions.environment_id')
-                                                ->where('recent_consent.channel', MetaConversionsService::ADS_CONSENT_CHANNEL)
-                                                ->latest('recent_consent.created_at')->latest('recent_consent.id')->limit(1);
-                                        })
-                                        ->where('status', MarketingConsent::STATUS_GRANTED)->where('source', 'sales_form')
-                                        ->where('terms_version', MetaConversionsService::ADS_CONSENT_VERSION));
+                                        ->whereNotNull('domain_verified_at')->whereIn('primary_domain', $meta->attributionHosts()));
                             })->whereHas('transactions', fn ($payment) => $payment->withoutGlobalScopes()
                             ->whereColumn('transactions.environment_id', 'orders.environment_id')
                             ->where('status', Transaction::STATUS_COMPLETED)->where('total_amount', '>', 0)
