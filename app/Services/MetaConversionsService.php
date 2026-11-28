@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Environment;
+use App\Models\MarketingConsent;
 use App\Models\Order;
 use App\Models\SalesFormSubmission;
 use App\Models\Transaction;
@@ -16,23 +17,40 @@ use Illuminate\Support\Str;
 
 class MetaConversionsService
 {
+    public const ADS_CONSENT_VERSION = '2026-11';
+
+    public const ADS_CONSENT_CHANNEL = 'ads_measurement';
+
     public function purchase(Order $order): void
     {
-        $paid = $order->status === Order::STATUS_COMPLETED
-            || ($order->exists && $order->transactions()
-                ->where('status', Transaction::STATUS_COMPLETED)
-                ->where('total_amount', '>', 0)
-                ->exists());
+        $submission = $this->orderSubmission($order);
+        $isSalesForm = $order->type === Order::TYPE_SALES_FORM || (bool) $order->sales_form_submission_id;
+        if ($isSalesForm && (! $submission || ! $this->canMeasureSubmission($submission))) {
+            return;
+        }
 
+        $payments = $order->exists
+            ? $order->transactions()->withoutGlobalScopes()
+                ->where('environment_id', $order->environment_id)
+                ->where('status', Transaction::STATUS_COMPLETED)->where('total_amount', '>', 0)
+            : null;
+
+        // Sales-form orders may be pending, manually completed, or free.
+        // A positive, verified gateway transaction for this exact order is
+        // the purchase signal, never the form response or a manual status.
+        if ($isSalesForm) {
+            $paidAt = $payments?->whereNotNull('verified_at')->whereNotNull('paid_at')
+                ->where('currency', $order->currency)->where('amount', $order->total_amount)
+                ->orderBy('paid_at')->first()?->paid_at;
+            $paid = $paidAt !== null;
+        } else {
+            $paidAt = $payments?->orderBy('paid_at')->first()?->paid_at;
+            $paid = $order->status === Order::STATUS_COMPLETED || $paidAt !== null;
+        }
         if (! $paid || $order->total_amount <= 0) {
             return;
         }
 
-        $paidAt = $order->exists
-            ? $order->transactions()->withoutGlobalScopes()
-                ->where('status', Transaction::STATUS_COMPLETED)->where('total_amount', '>', 0)
-                ->orderBy('paid_at')->first()?->paid_at
-            : null;
         $eventTime = $paidAt ?? $order->updated_at ?? now();
         // Browser/server deduplication has a finite window. Preserve the actual
         // payment time and stop automated replays before that window expires.
@@ -49,16 +67,23 @@ class MetaConversionsService
             ], $this->orderContent($order)),
             $this->orderUserData($order),
             $order->environment
-                ? TenantUrl::to($order->environment, '/checkout/'.$order->environment_id.'/success', ['order' => $order->id])
+                ? TenantUrl::to($order->environment, '/checkout/'.$order->environment_id.'/success')
                 : null,
             $eventTime,
-            $order
+            $order,
+            pixels: $submission ? $this->attributionPixelIds() : null
         );
     }
 
     public function initiateCheckout(Order $order): void
     {
         if ($order->status !== Order::STATUS_PENDING || $order->total_amount <= 0) {
+            return;
+        }
+
+        $submission = $this->orderSubmission($order);
+        if (($order->type === Order::TYPE_SALES_FORM || $order->sales_form_submission_id)
+            && (! $submission || ! $this->canMeasureSubmission($submission))) {
             return;
         }
 
@@ -70,42 +95,134 @@ class MetaConversionsService
                 'currency' => $order->currency,
             ], $this->orderContent($order)),
             $this->orderUserData($order),
-            $order->environment ? TenantUrl::to($order->environment, '/checkout/continue-payment/'.$order->id) : null
+            $order->environment ? TenantUrl::to($order->environment, '/checkout/continue-payment/'.$order->id) : null,
+            pixels: $submission ? $this->attributionPixelIds() : null
         );
     }
 
-    public function registration(SalesFormSubmission $submission): void
+    public static function registrationEventId(SalesFormSubmission $submission): string
     {
-        if ($submission->exists) {
-            $submission->loadMissing(['orders.items.product', 'salesForm.fields']);
+        return 'registration:submission:'.$submission->getKey();
+    }
+
+    public function formCompleted(SalesFormSubmission $submission, bool $createdLearnerAccount): void
+    {
+        if (! $this->canMeasureSubmission($submission)) {
+            return;
         }
 
-        $orders = $submission->relationLoaded('orders')
-            ? $submission->orders
-            : collect();
-        $order = $orders->firstWhere('status', Order::STATUS_PENDING)
-            ?? $orders->first();
-
-        $content = $order ? $this->orderContent($order) : [];
-        if ($orders->isNotEmpty()) {
-            $content = array_merge([
-                'value' => (float) $orders->sum('total_amount'),
-                'currency' => $orders->first()?->currency,
-            ], $content);
+        $eventTime = $submission->created_at;
+        if (! $eventTime || $eventTime->lt(now()->subHours(47))) {
+            return;
         }
-        $environment = $submission->environment_id
-            ? Environment::find($submission->environment_id)
-            : null;
 
-        $this->send(
-            'CompleteRegistration',
-            'registration:submission:'.$submission->id,
-            $content,
-            $this->submissionUserData($submission, $order),
-            $environment && $submission->salesForm
-                ? TenantUrl::to($environment, '/forms/'.$submission->salesForm->slug)
-                : null
-        );
+        $form = $submission->salesForm;
+        $url = TenantUrl::to($submission->environment, '/forms/'.rawurlencode($form->slug));
+        $content = ['content_name' => $form->title];
+        $events = ['Lead' => 'lead:submission:'.$submission->getKey()];
+        if ($createdLearnerAccount) {
+            $events['CompleteRegistration'] = self::registrationEventId($submission);
+        }
+
+        $needsRetry = false;
+        foreach ($events as $name => $id) {
+            try {
+                $this->send($name, $id, $content, $this->submissionUserData($submission), $url, $eventTime, submission: $submission, pixels: $this->attributionPixelIds());
+            } catch (\RuntimeException) {
+                $needsRetry = true;
+            }
+        }
+
+        if ($needsRetry) {
+            throw new \RuntimeException('Meta form delivery pending retry');
+        }
+    }
+
+    public function permitsFormOrigin(Environment $environment, ?string $origin): bool
+    {
+        return TenantUrl::isLive($environment)
+            && hash_equals(TenantUrl::base($environment), (string) $origin)
+            && $this->browserPixels($origin) !== [];
+    }
+
+    /** @return list<string> */
+    public function browserPixels(?string $origin): array
+    {
+        if (! is_string($origin) || ! preg_match('~\Ahttps://([a-z0-9.-]+)\z~D', $origin, $match)
+            || ! config('services.meta_conversions.access_token')
+            || ! in_array($match[1], $this->attributionHosts(), true)) {
+            return [];
+        }
+
+        return $this->attributionPixelIds();
+    }
+
+    /** @return list<string> One expressly selected dataset for the academy funnel. */
+    public function attributionPixelIds(): array
+    {
+        $configured = $this->pixelIds();
+        $target = config('services.meta_conversions.attribution_pixel_id');
+        if ($target === null || $target === '') {
+            return count($configured) === 1 ? $configured : [];
+        }
+
+        $target = trim((string) $target);
+
+        return in_array($target, $configured, true) ? [$target] : [];
+    }
+
+    public function browserIdentifier(mixed $value, string $kind): ?string
+    {
+        if (! is_string($value)) {
+            return null;
+        }
+
+        $pattern = match ($kind) {
+            'fbp' => '/\Afb\.[0-9]{1,2}\.[0-9]{10,14}\.[0-9]{1,50}\z/D',
+            'fbc' => '/\Afb\.[0-9]{1,2}\.[0-9]{10,14}\.[A-Za-z0-9._-]{1,1900}\z/D',
+            default => null,
+        };
+
+        return $pattern !== null && preg_match($pattern, $value) === 1 ? $value : null;
+    }
+
+    public function attributionHosts(): array
+    {
+        return (array) config('services.meta_conversions.attribution_hosts', ['bootcamps.csl-brands.com']);
+    }
+
+    private function canMeasureSubmission(SalesFormSubmission $submission): bool
+    {
+        if (! $submission->exists || $submission->status === SalesFormSubmission::STATUS_CANCELLED) {
+            return false;
+        }
+
+        $submission->loadMissing(['environment', 'salesForm']);
+        $environment = $submission->environment;
+        $form = $submission->salesForm;
+        if (! $environment || ! $form || (int) $form->environment_id !== (int) $submission->environment_id
+            || ! $this->permitsFormOrigin($environment, TenantUrl::base($environment))
+            || filter_var(trim((string) $submission->email), FILTER_VALIDATE_EMAIL) === false) {
+            return false;
+        }
+
+        $consent = MarketingConsent::latestStateFor($submission, self::ADS_CONSENT_CHANNEL);
+
+        return $consent?->status === MarketingConsent::STATUS_GRANTED
+            && $consent->source === 'sales_form'
+            && $consent->terms_version === self::ADS_CONSENT_VERSION;
+    }
+
+    private function orderSubmission(Order $order): ?SalesFormSubmission
+    {
+        if (! $order->exists || ! $order->sales_form_submission_id) {
+            return null;
+        }
+        $order->loadMissing('salesFormSubmission');
+        $submission = $order->salesFormSubmission;
+
+        return $submission && (int) $submission->environment_id === (int) $order->environment_id
+            && (int) $submission->user_id === (int) $order->user_id ? $submission : null;
     }
 
     /**
@@ -143,14 +260,11 @@ class MetaConversionsService
 
     private function orderUserData(Order $order): array
     {
-        if ($order->exists) {
-            $order->loadMissing(['user', 'salesFormSubmission.salesForm.fields']);
+        if ($submission = $this->orderSubmission($order)) {
+            return $this->submissionUserData($submission);
         }
-
-        $submission = $order->relationLoaded('salesFormSubmission') ? $order->salesFormSubmission : null;
-
-        if ($submission) {
-            return $this->submissionUserData($submission, $order);
+        if ($order->exists) {
+            $order->loadMissing('user');
         }
 
         $user = $order->relationLoaded('user') ? $order->user : null;
@@ -166,107 +280,16 @@ class MetaConversionsService
         ];
     }
 
-    /**
-     * High-coverage customer information for CAPI events. Values are hashed
-     * once, with Meta's normalization, and fbp/fbc/IP/UA stay unhashed.
-     */
-    private function submissionUserData(SalesFormSubmission $submission, ?Order $order = null): array
+    /** Minimal, first-party opted-in match data; never use custom form answers. */
+    private function submissionUserData(SalesFormSubmission $submission): array
     {
-        if ($submission->exists) {
-            $submission->loadMissing(['salesForm.fields', 'user']);
-        }
-
-        $answers = is_array($submission->answers) ? $submission->answers : [];
-        $fields = $submission->relationLoaded('salesForm') ? $submission->salesForm?->fields : null;
-
-        $name = trim((string) ($submission->name ?? ''));
-        $nameParts = preg_split('/\s+/', $name, 2) ?: [];
-        $firstName = $this->answerByKey($answers, $fields, ['first_name', 'firstname', 'prenom', 'prénom']) ?: ($nameParts[0] ?? null);
-        $lastName = $this->answerByKey($answers, $fields, ['last_name', 'lastname', 'surname', 'nom_de_famille']) ?: ($nameParts[1] ?? null);
-        $gender = $this->hashGender($this->answerByKey($answers, $fields, ['gender', 'sexe', 'sex']));
-        $birthDate = $this->hashDate($this->answerByKey($answers, $fields, ['date_of_birth', 'dob', 'birth', 'naissance']));
-
-        $user = [
-            'em' => $this->hash($order?->billing_email ?: $submission->email ?: $submission->user?->email),
-            'ph' => $this->hashPhone($order?->phone_number ?: $submission->phone ?: $submission->user?->whatsapp_number),
-            'fn' => $this->hashText($firstName),
-            'ln' => $this->hashText($lastName),
-            'ct' => $this->hashText($this->answerByType($answers, $fields, 'city')),
-            'st' => $this->hashText($this->answerByType($answers, $fields, 'state')),
-            'country' => $this->hashText($this->answerByType($answers, $fields, 'country')),
-            'zp' => $this->hashText($this->answerByKey($answers, $fields, ['postal', 'zip', 'code_postal', 'postcode'])),
-            'db' => $birthDate,
-            'ge' => $gender,
-            'external_id' => $this->hash((string) ($submission->user_id ?? $order?->user_id)),
-            'fbp' => $submission->meta_fbp ?: null,
-            'fbc' => $submission->meta_fbc ?: null,
-            'client_ip_address' => $submission->client_ip ?: null,
-            'client_user_agent' => $submission->client_user_agent ?: null,
-        ];
-
-        return array_filter($user, fn ($value) => $value !== null && $value !== '');
-    }
-
-    private function answerByType(array $answers, $fields, string $type): ?string
-    {
-        if (! $fields) {
-            return null;
-        }
-
-        $field = $fields->firstWhere('type', $type);
-        $value = $field ? ($answers[$field->field_key] ?? null) : null;
-
-        return is_scalar($value) ? (string) $value : null;
-    }
-
-    private function answerByKey(array $answers, $fields, array $patterns): ?string
-    {
-        if (! $fields) {
-            return null;
-        }
-
-        $field = $fields->first(function ($field) use ($patterns) {
-            $key = strtolower((string) $field->field_key);
-
-            foreach ($patterns as $pattern) {
-                if (str_contains($key, $pattern)) {
-                    return true;
-                }
-            }
-
-            return false;
-        });
-
-        $value = $field ? ($answers[$field->field_key] ?? null) : null;
-
-        return is_scalar($value) ? (string) $value : null;
-    }
-
-    private function hashText(?string $value): ?string
-    {
-        $value = strtolower(trim((string) $value));
-        $value = preg_replace('/[^\p{L}\p{N} ]+/u', '', $value) ?? $value;
-        $value = preg_replace('/\s+/', ' ', $value) ?? $value;
-
-        return $value === '' ? null : hash('sha256', $value);
-    }
-
-    private function hashDate(?string $value): ?string
-    {
-        $digits = preg_replace('/\D+/', '', (string) $value);
-
-        return strlen($digits) === 8 ? hash('sha256', $digits) : null;
-    }
-
-    private function hashGender(?string $value): ?string
-    {
-        $value = strtolower(trim((string) $value));
-
-        return match (true) {
-            in_array($value, ['m', 'male', 'homme', 'masculin'], true) => hash('sha256', 'm'),
-            in_array($value, ['f', 'female', 'femme', 'feminin', 'féminin'], true) => hash('sha256', 'f'),
-            default => null,
-        };
+        return array_filter([
+            'em' => $this->hash($submission->email),
+            'fbp' => $this->browserIdentifier($submission->meta_fbp, 'fbp'),
+            'fbc' => $this->browserIdentifier($submission->meta_fbc, 'fbc'),
+            'client_ip_address' => filter_var($submission->client_ip, FILTER_VALIDATE_IP) ?: null,
+            'client_user_agent' => $submission->client_user_agent,
+        ], fn ($value) => $value !== null && $value !== '');
     }
 
     public function browserEvent(string $name, string $eventId, array $customData, array $browserData): void
@@ -274,14 +297,14 @@ class MetaConversionsService
         $this->send($name, $eventId, $customData, [
             'client_ip_address' => $browserData['ip'] ?? null,
             'client_user_agent' => $browserData['user_agent'] ?? null,
-            'fbp' => $browserData['fbp'] ?? null,
-            'fbc' => $browserData['fbc'] ?? null,
-        ], $browserData['url'] ?? null);
+            'fbp' => $this->browserIdentifier($browserData['fbp'] ?? null, 'fbp'),
+            'fbc' => $this->browserIdentifier($browserData['fbc'] ?? null, 'fbc'),
+        ], $browserData['url'] ?? null, pixels: $this->browserPixels($browserData['origin'] ?? null));
     }
 
-    private function send(string $name, string $eventId, array $customData, array $userData, ?string $url = null, ?CarbonInterface $eventTime = null, ?Order $purchase = null): void
+    private function send(string $name, string $eventId, array $customData, array $userData, ?string $url = null, ?CarbonInterface $eventTime = null, ?Order $purchase = null, ?SalesFormSubmission $submission = null, ?array $pixels = null): void
     {
-        $pixelIds = $this->pixelIds();
+        $pixelIds = $pixels ?? $this->pixelIds();
         $token = config('services.meta_conversions.access_token');
         $version = config('services.meta_conversions.api_version');
         if ($pixelIds === [] || ! $token) {
@@ -306,6 +329,10 @@ class MetaConversionsService
         foreach ($pixelIds as $pixelId) {
             $delivery = $purchase?->exists ? $this->claimPurchase($purchase, $pixelId, $eventTime ?? now()) : null;
             if ($purchase?->exists && $delivery === null) {
+                continue;
+            }
+            $formDelivery = $submission ? $this->claimFormEvent($submission, $name, $pixelId) : null;
+            if ($submission && $formDelivery === null) {
                 continue;
             }
             if ($delivery !== null) {
@@ -338,6 +365,15 @@ class MetaConversionsService
                         'updated_at' => now(),
                     ]);
             }
+            if ($formDelivery !== null) {
+                DB::table('meta_form_event_deliveries')->where('id', $formDelivery->id)
+                    ->where('lease_token', $formDelivery->lease_token)->update([
+                        'lease_token' => null,
+                        'delivered_at' => $accepted ? now() : null,
+                        'available_at' => now()->addSeconds(min(1800, 30 * 2 ** min($formDelivery->attempts, 6))),
+                        'updated_at' => now(),
+                    ]);
+            }
             if (! $accepted) {
                 $failed = true;
                 Log::warning('Meta Conversions API rejected event', [
@@ -346,11 +382,39 @@ class MetaConversionsService
                 ]);
             }
         }
-        if ($failed && $purchase !== null) {
-            // Fail the queued listener only after every configured pixel gets
-            // its attempt. Previously these failures silently completed jobs.
-            throw new \RuntimeException('Meta Purchase delivery is pending retry');
+        if ($failed && ($purchase !== null || $submission !== null)) {
+            // Fail the queued listener only after each event destination has
+            // had its attempt. The corresponding ledger skips completed sends.
+            throw new \RuntimeException($purchase !== null
+                ? 'Meta Purchase delivery is pending retry'
+                : 'Meta form event delivery is pending retry');
         }
+    }
+
+    private function claimFormEvent(SalesFormSubmission $submission, string $eventName, string $pixelId): ?object
+    {
+        $table = DB::table('meta_form_event_deliveries');
+        $table->insertOrIgnore([
+            'sales_form_submission_id' => $submission->id,
+            'event_name' => $eventName,
+            'pixel_id' => $pixelId,
+            'available_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $lease = (string) Str::uuid();
+        $claimed = (clone $table)->where('sales_form_submission_id', $submission->id)
+            ->where('event_name', $eventName)->where('pixel_id', $pixelId)
+            ->whereNull('delivered_at')->where('available_at', '<=', now())->where('attempts', '<', 8)
+            ->update([
+                'lease_token' => $lease,
+                'attempts' => DB::raw('attempts + 1'),
+                'available_at' => now()->addMinute(),
+                'updated_at' => now(),
+            ]);
+
+        return $claimed ? (clone $table)->where('lease_token', $lease)->first() : null;
     }
 
     private function claimPurchase(Order $order, string $pixelId, CarbonInterface $eventTime): ?object

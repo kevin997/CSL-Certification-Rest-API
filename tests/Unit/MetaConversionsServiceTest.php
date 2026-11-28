@@ -3,7 +3,6 @@
 namespace Tests\Unit;
 
 use App\Models\Order;
-use App\Models\SalesFormSubmission;
 use App\Services\MetaConversionsService;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
@@ -52,21 +51,8 @@ class MetaConversionsServiceTest extends TestCase
         });
     }
 
-    public function test_sales_form_registration_uses_the_same_id_as_the_browser_pixel(): void
+    public function test_pixel_ids_are_deduplicated_and_tenant_origins_are_exact(): void
     {
-        $submission = new SalesFormSubmission(['email' => 'learner@example.com']);
-        $submission->id = 17;
-
-        app(MetaConversionsService::class)->registration($submission);
-
-        Http::assertSent(fn ($request) => $request['data'][0]['event_id'] === 'registration:submission:17');
-    }
-
-    public function test_every_configured_pixel_receives_the_same_event_id(): void
-    {
-        // The academy pixel stays configured the legacy way; a second brand
-        // pixel is added through the multi-pixel setting. Invalid ids are
-        // ignored rather than sending a request to a malformed endpoint.
         config()->set('services.meta_conversions', [
             'pixel_id' => '123456',
             'pixel_ids' => ['654321', '123456', 'not-a-pixel'],
@@ -74,24 +60,17 @@ class MetaConversionsServiceTest extends TestCase
             'api_version' => 'v23.0',
         ]);
 
-        $submission = new SalesFormSubmission(['email' => 'learner@example.com']);
-        $submission->id = 18;
-
-        app(MetaConversionsService::class)->registration($submission);
-
-        Http::assertSent(fn ($request) => str_contains($request->url(), '/123456/events')
-            && $request['data'][0]['event_id'] === 'registration:submission:18');
-
-        Http::assertSent(fn ($request) => str_contains($request->url(), '/654321/events')
-            && $request['data'][0]['event_id'] === 'registration:submission:18');
-
-        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'not-a-pixel'));
-
-        // Same event, two pixel endpoints.
-        $pixelEndpoints = collect(Http::recorded())
-            ->map(fn ($pair) => $pair[0]->url())
-            ->filter(fn (string $url) => str_contains($url, '/events'))
-            ->values();
-        $this->assertCount(2, $pixelEndpoints);
+        $meta = app(MetaConversionsService::class);
+        $this->assertEqualsCanonicalizing(['123456', '654321'], $meta->pixelIds());
+        $this->assertSame([], $meta->browserPixels('https://bootcamps.csl-brands.com'));
+        config(['services.meta_conversions.attribution_pixel_id' => '999999']);
+        $this->assertSame([], $meta->browserPixels('https://bootcamps.csl-brands.com'));
+        config(['services.meta_conversions.attribution_pixel_id' => '123456']);
+        $this->assertSame(['123456'], $meta->browserPixels('https://bootcamps.csl-brands.com'));
+        $this->assertSame([], $meta->browserPixels('https://other.csl-brands.com'));
+        $this->assertSame([], $meta->browserPixels('https://bootcamps.csl-brands.com.evil.test'));
+        $this->assertSame([], $meta->browserPixels('https://bootcamps.csl-brands.com/path'));
+        $this->assertSame([], $meta->browserPixels(null));
+        Http::assertNothingSent();
     }
 }

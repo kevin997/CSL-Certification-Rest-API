@@ -8,6 +8,8 @@ use Tests\TestCase;
 
 class MetaBrowserEventTest extends TestCase
 {
+    private const ORIGIN = 'https://bootcamps.csl-brands.com';
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -18,93 +20,87 @@ class MetaBrowserEventTest extends TestCase
             'access_token' => 'test-token',
             'api_version' => 'v23.0',
         ]);
+        Http::preventStrayRequests();
         Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
     }
 
-    public function test_valid_checkout_event_is_relayed_with_matching_event_id(): void
+    public function test_browser_config_is_uncached_and_only_returns_matching_origin_pixels(): void
     {
-        $this->postJson('/api/meta/browser-events', [
-            'event_name' => 'InitiateCheckout',
-            'event_id' => 'InitiateCheckout:order:42',
-            'event_source_url' => 'https://bootcamps.csl-brands.com/checkout/continue-payment/42',
-            'value' => 5000,
-            'currency' => 'XAF',
-        ], ['Origin' => 'https://bootcamps.csl-brands.com'])
-            ->assertAccepted();
-
-        Http::assertSent(fn ($request) => $request['data'][0]['event_id'] === 'InitiateCheckout:order:42');
-    }
-
-    public function test_browser_cannot_claim_a_purchase_or_use_an_unrelated_origin(): void
-    {
-        $payload = [
-            'event_name' => 'Purchase',
-            'event_id' => 'purchase:order:42',
-            'event_source_url' => 'https://bootcamps.csl-brands.com/checkout/42',
-        ];
-
-        $this->postJson('/api/meta/browser-events', $payload, ['Origin' => 'https://bootcamps.csl-brands.com'])
-            ->assertUnprocessable();
-        $this->postJson('/api/meta/browser-events', array_replace($payload, ['event_name' => 'ViewContent']),
-            ['Origin' => 'https://attacker.example'])->assertForbidden();
+        $this->getJson('/api/meta/browser-config', ['Origin' => self::ORIGIN])->assertOk()
+            ->assertJsonPath('pixel_ids', ['123456'])->assertHeader('Cache-Control', 'no-store, private');
+        $this->getJson('/api/meta/browser-config', ['Origin' => 'https://elsewhere.csl-brands.com'])->assertOk()
+            ->assertJsonPath('pixel_ids', []);
         Http::assertNothingSent();
     }
 
-    public function test_long_click_ids_from_a_real_facebook_ad_are_accepted(): void
+    public function test_consented_checkout_is_relayed_with_same_id_and_no_url_query(): void
     {
-        // Meta's fbclid (and therefore our _fbc cookie) is commonly longer than
-        // 200 characters; such a visitor must not lose the event to a 422.
-        $longFbc = 'fb.1.1700000000.'.str_repeat('A', 300);
+        $this->postJson('/api/meta/browser-events', $this->event('InitiateCheckout', [
+            'event_id' => 'InitiateCheckout:order:42',
+            'event_source_url' => self::ORIGIN.'/checkout/continue-payment/42?checkout_token=secret#token',
+            'value' => 5000,
+            'currency' => 'XAF',
+        ]), ['Origin' => self::ORIGIN])->assertAccepted();
 
-        $this->postJson('/api/meta/browser-events', [
-            'event_name' => 'ViewContent',
-            'event_id' => 'ViewContent:long-fbc',
-            'event_source_url' => 'https://bootcamps.csl-brands.com/forms/facebook-tiktok-google-meta',
+        Http::assertSent(fn ($request) => $request['data'][0]['event_id'] === 'InitiateCheckout:order:42'
+            && $request['data'][0]['event_source_url'] === self::ORIGIN.'/checkout/continue-payment/42');
+    }
+
+    public function test_browser_cannot_claim_purchase_or_registration_and_must_consent_on_a_trusted_origin(): void
+    {
+        foreach (['Purchase', 'CompleteRegistration', 'Lead'] as $unsupported) {
+            $this->postJson('/api/meta/browser-events', $this->event($unsupported), ['Origin' => self::ORIGIN])
+                ->assertUnprocessable();
+        }
+        $this->postJson('/api/meta/browser-events', $this->event('ViewContent'), ['Origin' => 'https://elsewhere.csl-brands.com'])
+            ->assertForbidden();
+        $this->postJson('/api/meta/browser-events', $this->event('ViewContent', ['ads_measurement_consent' => false]), ['Origin' => self::ORIGIN])
+            ->assertForbidden();
+        Http::assertNothingSent();
+    }
+
+    public function test_long_click_ids_are_accepted_and_malformed_ids_are_never_relayed(): void
+    {
+        $longFbc = 'fb.1.1700000000000.'.str_repeat('A', 300);
+        $this->postJson('/api/meta/browser-events', $this->event('ViewContent', [
             'fbc' => $longFbc,
-            'fbp' => 'fb.1.1700000000.1234567890',
-        ], ['Origin' => 'https://bootcamps.csl-brands.com'])
-            ->assertAccepted();
+            'fbp' => ['false identifier'],
+        ]), ['Origin' => self::ORIGIN])->assertAccepted();
 
-        Http::assertSent(fn ($request) => $request['data'][0]['event_id'] === 'ViewContent:long-fbc');
+        Http::assertSent(fn ($request) => $request['data'][0]['user_data']['fbc'] === $longFbc
+            && ! array_key_exists('fbp', $request['data'][0]['user_data']));
     }
 
-    public function test_a_rejected_event_is_logged_without_the_click_ids(): void
+    public function test_rejected_events_do_not_log_payloads_or_contact_fields(): void
     {
         Log::spy();
-
-        $this->postJson('/api/meta/browser-events', [
-            'event_name' => 'ViewContent',
-            'event_id' => 'ViewContent:page:1',
+        $this->postJson('/api/meta/browser-events', $this->event('ViewContent', [
             'event_source_url' => 'not-a-url',
-            'fbp' => 'fb.1.1700000000.1234567890',
-            'fbc' => 'fb.1.1700000000.9876543210',
-        ], ['Origin' => 'https://bootcamps.csl-brands.com'])
-            ->assertUnprocessable();
+            'fbp' => 'fb.1.1700000000000.1234567890',
+            'fbc' => 'fb.1.1700000000000.9876543210',
+            'email' => 'someone@example.test',
+        ]), ['Origin' => self::ORIGIN])->assertUnprocessable();
 
-        Log::shouldHaveReceived('error')
-            ->withArgs(function (string $message, array $context): bool {
-                return $message === 'Rejected meta browser event'
-                    && $context['origin'] === 'https://bootcamps.csl-brands.com'
-                    && $context['payload']['event_source_url'] === 'not-a-url'
-                    && ! array_key_exists('fbp', $context['payload'])
-                    && ! array_key_exists('fbc', $context['payload']);
-            })
-            ->once();
+        Log::shouldHaveReceived('warning')->with('Rejected meta browser event validation')->once();
+        Http::assertNothingSent();
     }
 
-    public function test_a_non_https_event_source_is_logged(): void
+    public function test_a_non_https_or_wrong_tenant_event_source_cannot_be_relayed(): void
     {
-        Log::spy();
+        foreach (['http://bootcamps.csl-brands.com/landing', 'https://elsewhere.csl-brands.com/landing'] as $url) {
+            $this->postJson('/api/meta/browser-events', $this->event('ViewContent', ['event_source_url' => $url]),
+                ['Origin' => self::ORIGIN])->assertUnprocessable();
+        }
+        Http::assertNothingSent();
+    }
 
-        $this->postJson('/api/meta/browser-events', [
-            'event_name' => 'ViewContent',
-            'event_id' => 'ViewContent:page:1',
-            'event_source_url' => 'http://bootcamps.csl-brands.com/landing',
-        ], ['Origin' => 'https://bootcamps.csl-brands.com'])
-            ->assertUnprocessable();
-
-        Log::shouldHaveReceived('error')
-            ->withArgs(fn (string $message): bool => $message === 'Rejected meta browser event')
-            ->once();
+    private function event(string $name, array $overrides = []): array
+    {
+        return array_replace([
+            'event_name' => $name,
+            'event_id' => $name.':synthetic-id',
+            'event_source_url' => self::ORIGIN.'/forms/facebook-tiktok-google-meta',
+            'ads_measurement_consent' => true,
+        ], $overrides);
     }
 }

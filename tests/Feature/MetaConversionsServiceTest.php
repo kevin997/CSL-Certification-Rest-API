@@ -3,12 +3,13 @@
 namespace Tests\Feature;
 
 use App\Models\Environment;
+use App\Models\MarketingConsent;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\SalesForm;
-use App\Models\SalesFormField;
 use App\Models\SalesFormSubmission;
+use App\Models\Transaction;
 use App\Models\User;
 use App\Services\MetaConversionsService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -62,7 +63,7 @@ class MetaConversionsServiceTest extends TestCase
             'environment_id' => $this->environment->id,
             'order_number' => 'ORD-META1',
             'status' => Order::STATUS_PENDING,
-            'type' => Order::TYPE_SALES_FORM,
+            'type' => Order::TYPE_STOREFRONT,
             'total_amount' => 8.38,
             'currency' => 'USD',
             'billing_email' => 'buyer@example.com',
@@ -115,7 +116,172 @@ class MetaConversionsServiceTest extends TestCase
         });
     }
 
-    public function test_registration_uses_the_submission_event_id(): void
+    public function test_opted_in_registration_contains_validated_hashed_email_and_is_delivered_once(): void
+    {
+        $submission = $this->submission();
+        $this->grantAdsConsent($submission);
+        Http::preventStrayRequests();
+        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
+
+        config(['services.meta_conversions.pixel_ids' => ['123456'], 'services.meta_conversions.attribution_pixel_id' => '1636552768056179']);
+        $meta = app(MetaConversionsService::class);
+        $meta->formCompleted($submission, true);
+        $meta->formCompleted($submission, true);
+        Http::assertSentCount(2);
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/123456/events'));
+
+        Http::assertSent(function (Request $request) use ($submission) {
+            $event = $request->data()['data'][0] ?? [];
+
+            return $event['event_name'] === 'CompleteRegistration'
+                && $event['event_time'] === $submission->created_at->timestamp
+                && $event['event_id'] === 'registration:submission:'.$submission->id
+                && $event['event_source_url'] === 'https://bootcamps.csl-brands.com/forms/media-buying'
+                && $event['custom_data'] === ['content_name' => 'Media Buying']
+                && $event['user_data'] === [
+                    'em' => hash('sha256', 'buyer@example.test'),
+                    'fbp' => 'fb.1.1700000000000.111111111',
+                    'fbc' => 'fb.1.1700000000000.'.str_repeat('A', 300),
+                    'client_ip_address' => '192.0.2.10',
+                    'client_user_agent' => 'Synthetic Test/1.0',
+                ]
+                && ! str_contains($request->body(), 'buyer@example.test');
+        });
+        Http::assertSent(fn (Request $request) => $request['data'][0]['event_name'] === 'Lead'
+            && $request['data'][0]['event_id'] === 'lead:submission:'.$submission->id);
+    }
+
+    public function test_existing_learner_submission_only_records_a_lead(): void
+    {
+        $submission = $this->submission();
+        $this->grantAdsConsent($submission);
+        Http::preventStrayRequests();
+        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
+
+        app(MetaConversionsService::class)->formCompleted($submission, false);
+
+        Http::assertSentCount(1);
+        Http::assertSent(fn (Request $request) => $request['data'][0]['event_name'] === 'Lead');
+    }
+
+    public function test_no_form_event_for_reminder_only_or_revoked_consent_or_different_tenant(): void
+    {
+        $submission = $this->submission();
+        Http::preventStrayRequests();
+        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
+        $meta = app(MetaConversionsService::class);
+        MarketingConsent::grant($submission, 'email', 'sales_form', SalesFormSubmission::MARKETING_TERMS_VERSION, now());
+
+        $meta->formCompleted($submission, true);
+        $this->grantAdsConsent($submission);
+        MarketingConsent::revoke($submission, MetaConversionsService::ADS_CONSENT_CHANNEL, 'sales_form',
+            MetaConversionsService::ADS_CONSENT_VERSION, now());
+        $meta->formCompleted($submission, true);
+        $this->grantAdsConsent($submission);
+        $this->environment->update(['primary_domain' => 'another.csl-brands.com']);
+        $meta->formCompleted($submission->fresh(), true);
+
+        Http::assertNothingSent();
+    }
+
+    public function test_only_a_verified_paid_sales_form_order_sends_purchase(): void
+    {
+        $submission = $this->submission();
+        $this->grantAdsConsent($submission);
+        $this->order->forceFill([
+            'type' => Order::TYPE_SALES_FORM,
+            'sales_form_submission_id' => $submission->id,
+        ])->save();
+        Http::preventStrayRequests();
+        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
+        $meta = app(MetaConversionsService::class);
+        $meta->purchase($this->order);
+        $this->order->update(['status' => Order::STATUS_COMPLETED]);
+        $meta->purchase($this->order);
+        Http::assertNothingSent();
+
+        $payment = Transaction::create([
+            'environment_id' => $this->environment->id,
+            'order_id' => $this->order->id,
+            'customer_id' => $this->user->id,
+            'customer_email' => 'buyer@example.test',
+            'payment_method' => 'stripe',
+            'amount' => 1.01,
+            'total_amount' => 1.01,
+            'currency' => 'USD',
+            'status' => Transaction::STATUS_COMPLETED,
+            'verified_at' => now(),
+            'paid_at' => now(),
+        ]);
+        $meta->purchase($this->order);
+        Http::assertNothingSent();
+
+        $payment->update(['amount' => 8.38, 'total_amount' => 8.38]);
+        $meta->purchase($this->order);
+        $meta->purchase($this->order);
+        Http::assertSentCount(1);
+        Http::assertSent(fn (Request $request) => $request['data'][0]['event_name'] === 'Purchase'
+            && $request['data'][0]['event_id'] === 'purchase:order:'.$this->order->id
+            && $request['data'][0]['user_data']['em'] === hash('sha256', 'buyer@example.test'));
+    }
+
+    public function test_partial_failure_retries_the_failed_event_without_resending_the_accepted_one(): void
+    {
+        $submission = $this->submission();
+        $this->grantAdsConsent($submission);
+        Http::preventStrayRequests();
+        Http::fake(['graph.facebook.com/*' => Http::sequence()->pushStatus(503)
+            ->push(['events_received' => 1])->push(['events_received' => 1])]);
+        $meta = app(MetaConversionsService::class);
+
+        try {
+            $meta->formCompleted($submission, true);
+            $this->fail('Delivery should signal retry.');
+        } catch (\RuntimeException $error) {
+            $this->assertSame('Meta form delivery pending retry', $error->getMessage());
+        }
+        $this->travel(61)->seconds();
+        $meta->formCompleted($submission, true);
+        Http::assertSentCount(3);
+        $events = collect(Http::recorded())->map(fn ($pair) => $pair[0]['data'][0]['event_name'])->all();
+        $this->assertSame(['Lead', 'CompleteRegistration', 'Lead'], $events);
+    }
+
+    public function test_recovery_selects_only_opted_in_form_and_exact_dataset(): void
+    {
+        $submission = $this->submission();
+        $this->order->forceFill([
+            'type' => Order::TYPE_SALES_FORM,
+            'sales_form_submission_id' => $submission->id,
+        ])->save();
+        Transaction::create([
+            'environment_id' => $this->environment->id,
+            'order_id' => $this->order->id,
+            'customer_id' => $this->user->id,
+            'customer_email' => 'buyer@example.test',
+            'payment_method' => 'stripe',
+            'amount' => 8.38,
+            'total_amount' => 8.38,
+            'currency' => 'USD',
+            'status' => Transaction::STATUS_COMPLETED,
+            'verified_at' => now(),
+            'paid_at' => now(),
+        ]);
+        config(['services.meta_conversions.pixel_ids' => ['123456'], 'services.meta_conversions.attribution_pixel_id' => '1636552768056179']);
+        Http::preventStrayRequests();
+        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
+
+        $this->artisan('meta:reconcile-purchases')->expectsOutput('Reconciled 0 confirmed paid orders.')->assertSuccessful();
+        Http::assertNothingSent();
+
+        $this->grantAdsConsent($submission);
+        $this->artisan('meta:reconcile-purchases')->expectsOutput('Reconciled 1 confirmed paid orders.')->assertSuccessful();
+        $this->artisan('meta:reconcile-purchases')->expectsOutput('Reconciled 0 confirmed paid orders.')->assertSuccessful();
+        Http::assertSentCount(1);
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), '/1636552768056179/events'));
+    }
+
+    private function submission(): SalesFormSubmission
     {
         $form = SalesForm::withoutGlobalScopes()->create([
             'environment_id' => $this->environment->id,
@@ -125,63 +291,26 @@ class MetaConversionsServiceTest extends TestCase
             'status' => 'published',
         ]);
 
-        foreach ([
-            ['country', 'country_1'],
-            ['state', 'state_2'],
-            ['city', 'city_3'],
-        ] as [$type, $key]) {
-            SalesFormField::create([
-                'sales_form_id' => $form->id,
-                'type' => $type,
-                'field_key' => $key,
-                'label' => ucfirst($type),
-                'is_required' => true,
-                'order' => 0,
-            ]);
-        }
-
-        $submission = SalesFormSubmission::withoutGlobalScopes()->create([
+        return SalesFormSubmission::withoutGlobalScopes()->create([
             'sales_form_id' => $form->id,
             'environment_id' => $this->environment->id,
             'user_id' => $this->user->id,
             'access_code' => 'META1234',
             'name' => 'Buyer Name',
-            'email' => 'buyer@example.com',
+            'email' => ' Buyer@Example.Test ',
             'phone' => '+237681685901',
             'status' => 'pending',
-            'answers' => [
-                'country_1' => 'CM',
-                'state_2' => 'CE',
-                'city_3' => 'Yaounde',
-            ],
-            'meta_fbp' => 'fb.1.1700000000000.111111111.ABCDEF',
-            'meta_fbc' => 'fb.1.1700000000000.AbCdEfGh.ABCDEF',
-            'client_ip' => '41.202.219.10',
-            'client_user_agent' => 'Mozilla/5.0 (Linux; Android 13)',
+            'answers' => ['dob' => '2000-01-01', 'gender' => 'male', 'email' => 'someone-else@example.test'],
+            'meta_fbp' => 'fb.1.1700000000000.111111111',
+            'meta_fbc' => 'fb.1.1700000000000.'.str_repeat('A', 300),
+            'client_ip' => '192.0.2.10',
+            'client_user_agent' => 'Synthetic Test/1.0',
         ]);
+    }
 
-        $this->order->update(['sales_form_submission_id' => $submission->id]);
-        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
-
-        app(MetaConversionsService::class)->registration($submission);
-
-        Http::assertSent(function (Request $request) use ($submission) {
-            $event = $request->data()['data'][0] ?? [];
-
-            $user = $event['user_data'] ?? [];
-
-            return $event['event_name'] === 'CompleteRegistration'
-                && $event['event_id'] === 'registration:submission:'.$submission->id
-                && $event['custom_data']['content_name'] === 'Media Buying Bootcamp'
-                && $user['fbp'] === 'fb.1.1700000000000.111111111.ABCDEF'
-                && $user['fbc'] === 'fb.1.1700000000000.AbCdEfGh.ABCDEF'
-                && $user['client_ip_address'] === '41.202.219.10'
-                && $user['client_user_agent'] === 'Mozilla/5.0 (Linux; Android 13)'
-                && $user['fn'] === hash('sha256', 'buyer')
-                && $user['ln'] === hash('sha256', 'name')
-                && $user['country'] === hash('sha256', 'cm')
-                && $user['st'] === hash('sha256', 'ce')
-                && $user['ct'] === hash('sha256', 'yaounde');
-        });
+    private function grantAdsConsent(SalesFormSubmission $submission): void
+    {
+        MarketingConsent::grant($submission, MetaConversionsService::ADS_CONSENT_CHANNEL, 'sales_form',
+            MetaConversionsService::ADS_CONSENT_VERSION, now());
     }
 }

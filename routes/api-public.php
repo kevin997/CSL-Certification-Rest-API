@@ -78,6 +78,7 @@ Route::post('/analytics/visits/track', [AnalyticsWidgetsController::class, 'trac
 
 // Browser events are allowlisted and rate limited. Purchases and registrations
 // are sent only from the authoritative server-side completion events.
+Route::get('/meta/browser-config', [MetaBrowserEventController::class, 'config'])->middleware('throttle:60,1');
 Route::post('/meta/browser-events', MetaBrowserEventController::class)->middleware('throttle:30,1');
 
 // Public KURSA funding endpoints

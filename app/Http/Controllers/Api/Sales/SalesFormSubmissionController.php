@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\Sales;
 
+use App\Events\MetaSalesFormCompleted;
 use App\Events\OrderCompleted;
 use App\Events\OrderPlaced;
 use App\Events\SalesFormSubmitted;
@@ -19,6 +20,7 @@ use App\Models\SalesForm;
 use App\Models\SalesFormSubmission;
 use App\Models\Transaction;
 use App\Models\User;
+use App\Services\MetaConversionsService;
 use App\Support\Sales\SalesFormCheckoutToken;
 use App\Support\Sales\SalesFormPhone;
 use App\Support\Tenancy\TenantUrl;
@@ -122,10 +124,8 @@ class SalesFormSubmissionController extends Controller
             'string',
             Rule::in([SalesFormSubmission::MARKETING_TERMS_VERSION]),
         ];
-        $rules['meta'] = 'nullable|array';
-        $rules['meta.fbp'] = ['nullable', 'string', 'max:255', 'regex:/^fb\./'];
-        $rules['meta.fbc'] = ['nullable', 'string', 'max:255', 'regex:/^fb\./'];
-        $rules['meta.referrer_url'] = 'nullable|url|max:2048';
+        // Malformed optional measurement data must never block a registration.
+        // It is sanitized independently below, and saved only under explicit consent.
 
         $validator = Validator::make($request->all(), $rules);
         $validator->after(function ($validator) use ($request): void {
@@ -174,6 +174,11 @@ class SalesFormSubmissionController extends Controller
             ], 400);
         }
 
+        $meta = app(MetaConversionsService::class);
+        $measurementConsent = $request->input('meta.ads_measurement_consent') === true
+            && $request->input('meta.consent_version') === MetaConversionsService::ADS_CONSENT_VERSION
+            && $meta->permitsFormOrigin($environment, $request->header('Origin'));
+
         try {
             DB::beginTransaction();
 
@@ -221,12 +226,16 @@ class SalesFormSubmissionController extends Controller
                 'phone' => $phone,
                 'marketing_terms_version' => $submissionTermsVersion,
                 'status' => SalesFormSubmission::STATUS_PENDING,
-                'meta_fbp' => $request->input('meta.fbp'),
-                'meta_fbc' => $request->input('meta.fbc'),
-                'client_ip' => $this->clientIp($request),
-                'client_user_agent' => substr((string) $request->userAgent(), 0, 1024),
-                'referrer_url' => $this->referrerUrl($request),
+                'meta_fbp' => $measurementConsent ? $meta->browserIdentifier($request->input('meta.fbp'), 'fbp') : null,
+                'meta_fbc' => $measurementConsent ? $meta->browserIdentifier($request->input('meta.fbc'), 'fbc') : null,
+                'client_ip' => $measurementConsent ? $request->ip() : null,
+                'client_user_agent' => $measurementConsent ? substr((string) $request->userAgent(), 0, 1024) : null,
             ]);
+
+            if ($measurementConsent) {
+                MarketingConsent::grant($submission, MetaConversionsService::ADS_CONSENT_CHANNEL, 'sales_form',
+                    MetaConversionsService::ADS_CONSENT_VERSION, now());
+            }
 
             foreach (['email', 'whatsapp'] as $channel) {
                 if ((bool) ($marketingConsent[$channel] ?? false)) {
@@ -374,6 +383,16 @@ class SalesFormSubmissionController extends Controller
                 event(new OrderPlaced($order));
             }
 
+            if ($measurementConsent) {
+                try {
+                    event(new MetaSalesFormCompleted($submission, ! $userExisted));
+                } catch (\Throwable $exception) {
+                    // A synchronous queue/transport problem cannot reverse a
+                    // registration that is already committed.
+                    Log::warning('Meta form event dispatch failed', ['exception' => $exception::class]);
+                }
+            }
+
             return response()->json([
                 'success' => true,
                 'message' => $userExisted
@@ -384,6 +403,9 @@ class SalesFormSubmissionController extends Controller
                 'login_url' => TenantUrl::to($environment, '/auth/login'),
                 'access_code' => $submission->access_code,
                 'submission_id' => $submission->id,
+                'meta_registration_event_id' => $measurementConsent && ! $userExisted
+                    ? MetaConversionsService::registrationEventId($submission)
+                    : null,
                 'orders' => $orders,
             ], 201);
         } catch (\Exception $e) {
@@ -592,31 +614,5 @@ class SalesFormSubmissionController extends Controller
     {
         return (bool) $product->is_free
             || ((float) ($product->discount_price ?? $product->price ?? 0)) <= 0;
-    }
-
-    private function clientIp(Request $request): ?string
-    {
-        $forwarded = (string) $request->header('X-Forwarded-For', '');
-
-        foreach (explode(',', $forwarded) as $candidate) {
-            $ip = trim($candidate);
-
-            if ($ip !== '' && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
-                return $ip;
-            }
-        }
-
-        return $request->ip();
-    }
-
-    private function referrerUrl(Request $request): ?string
-    {
-        $referrer = $request->input('meta.referrer_url') ?: $request->headers->get('referer');
-
-        if (! is_string($referrer) || $referrer === '') {
-            return null;
-        }
-
-        return filter_var($referrer, FILTER_VALIDATE_URL) ? substr($referrer, 0, 2048) : null;
     }
 }
