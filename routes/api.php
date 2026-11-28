@@ -78,6 +78,7 @@ use App\Http\Controllers\Api\LiveSessionController;
 use App\Http\Controllers\Api\LiveSessionTokenController;
 use App\Http\Controllers\Api\MarketingAutomationController;
 use App\Http\Controllers\Api\MarketplaceController;
+use App\Http\Controllers\Api\MarketplaceStagingCollectionController;
 use App\Http\Controllers\Api\Onboarding\DemoOnboardingController;
 use App\Http\Controllers\Api\Onboarding\OnboardingController;
 use App\Http\Controllers\Api\Onboarding\StandaloneOnboardingController;
@@ -149,6 +150,13 @@ Route::get('/health', function () {
         'version' => config('app.version', '1.0.0'),
     ]);
 });
+
+// Dedicated machine-to-machine sandbox endpoint. Not registered in production.
+if (app()->environment('staging', 'testing')) {
+    Route::post('/internal/marketplace/collection/{operation}', MarketplaceStagingCollectionController::class)
+        ->whereIn('operation', ['start', 'readback'])
+        ->middleware('throttle:30,1');
+}
 
 // Onboarding Routes
 Route::prefix('onboarding')->group(function () {

@@ -54,7 +54,11 @@ class BootCampsMarketplaceTaraCheckoutTest extends TestCase
             self::PROVIDER.'/transactions/status' => Http::response($this->receipt()),
         ]);
         $service = app(BootCampsMarketplaceTaraCheckout::class);
-        $ready = $service->start(self::ATTEMPT, 600, 'XAF');
+        $transport = str_repeat('a', 32);
+        config(['payments.marketplace.transport_secret' => $transport]);
+        $ready = $this->withToken($transport)->postJson('/api/internal/marketplace/collection/start', [
+            'attempt_id' => self::ATTEMPT, 'amount_minor' => 600, 'currency' => 'XAF',
+        ])->assertOk()->json();
         $this->assertSame([
             'status' => 'ready', 'attempt_id' => self::ATTEMPT, 'amount_minor' => 600,
             'currency' => 'XAF', 'payment_url' => 'https://taramoney.com/pay/fixture',
@@ -68,7 +72,9 @@ class BootCampsMarketplaceTaraCheckoutTest extends TestCase
             && $request['apiKey'] === 'sandbox-fixture-key'
             && $request['businessId'] === 'sandbox-fixture-merchant'
             && $request['webHookUrl'] === 'https://staging.example.test/notify');
-        $verified = $service->readback(self::ATTEMPT);
+        $verified = $this->withToken($transport)->postJson('/api/internal/marketplace/collection/readback', [
+            'attempt_id' => self::ATTEMPT,
+        ])->assertOk()->json();
         $this->assertSame([
             'status' => 'verified', 'attempt_id' => self::ATTEMPT, 'amount_minor' => 600,
             'currency' => 'XAF', 'provider_payment_id' => 'fixture-payment-id',

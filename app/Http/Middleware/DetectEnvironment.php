@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Http\Controllers\Api\MarketplaceStagingCollectionController;
 use App\Support\Tenancy\EnvironmentResolver;
 use Closure;
 use Illuminate\Http\JsonResponse;
@@ -88,7 +89,8 @@ class DetectEnvironment
         // Process the request
         $response = $next($request);
 
-        if ($request->attributes->get(MarkMarketingServiceRequest::ATTRIBUTE) === true) {
+        if ($request->attributes->get(MarkMarketingServiceRequest::ATTRIBUTE) === true
+            || $request->attributes->get(MarketplaceStagingCollectionController::MACHINE_RESPONSE) === true) {
             return $response;
         }
 
