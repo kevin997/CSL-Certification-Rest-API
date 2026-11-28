@@ -164,7 +164,7 @@ class MetaConversionsServiceTest extends TestCase
         Http::assertSent(fn (Request $request) => $request['data'][0]['event_name'] === 'Lead');
     }
 
-    public function test_no_form_event_for_reminder_only_or_revoked_consent_or_different_tenant(): void
+    public function test_form_event_ignores_reminder_consent_and_still_requires_the_verified_tenant(): void
     {
         $submission = $this->submission();
         Http::preventStrayRequests();
@@ -172,16 +172,14 @@ class MetaConversionsServiceTest extends TestCase
         $meta = app(MetaConversionsService::class);
         MarketingConsent::grant($submission, 'email', 'sales_form', SalesFormSubmission::MARKETING_TERMS_VERSION, now());
 
+        // Reminder-only consent no longer suppresses ad measurement.
         $meta->formCompleted($submission, true);
-        $this->grantAdsConsent($submission);
-        MarketingConsent::revoke($submission, MetaConversionsService::ADS_CONSENT_CHANNEL, 'sales_form',
-            MetaConversionsService::ADS_CONSENT_VERSION, now());
-        $meta->formCompleted($submission, true);
-        $this->grantAdsConsent($submission);
+        Http::assertSentCount(2);
+
         $this->environment->update(['primary_domain' => 'another.csl-brands.com']);
         $meta->formCompleted($submission->fresh(), true);
 
-        Http::assertNothingSent();
+        Http::assertSentCount(2);
     }
 
     public function test_only_a_verified_paid_sales_form_order_sends_purchase(): void
@@ -247,7 +245,7 @@ class MetaConversionsServiceTest extends TestCase
         $this->assertSame(['Lead', 'CompleteRegistration', 'Lead'], $events);
     }
 
-    public function test_recovery_selects_only_opted_in_form_and_exact_dataset(): void
+    public function test_recovery_selects_paid_form_orders_for_the_exact_dataset(): void
     {
         $submission = $this->submission();
         $this->order->forceFill([
@@ -271,10 +269,8 @@ class MetaConversionsServiceTest extends TestCase
         Http::preventStrayRequests();
         Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
 
-        $this->artisan('meta:reconcile-purchases')->expectsOutput('Reconciled 0 confirmed paid orders.')->assertSuccessful();
-        Http::assertNothingSent();
-
-        $this->grantAdsConsent($submission);
+        // No ads-consent row is required: the purchase is measured regardless
+        // of whether the visitor answered the removed opt-in.
         $this->artisan('meta:reconcile-purchases')->expectsOutput('Reconciled 1 confirmed paid orders.')->assertSuccessful();
         $this->artisan('meta:reconcile-purchases')->expectsOutput('Reconciled 0 confirmed paid orders.')->assertSuccessful();
         Http::assertSentCount(1);
