@@ -521,9 +521,50 @@ class TaraMoneyGateway implements PaymentGatewayInterface
         }
     }
 
-    private function verifyViaStatusApi(Transaction $transaction): array
+    /**
+     * Reuse the KURSA receipt lookups for one staged, already-bound Marketplace
+     * reference. Unlike legacy order readers, the new flow requires explicit
+     * XAF, an exact whole amount, scoped test credentials and a payment ID.
+     * This neither creates a checkout nor settles a core order.
+     */
+    public function verifySandboxMarketplaceReceipt(string $reference, int $expectedXaf): array
     {
-        $response = Http::timeout(20)->post($this->apiBaseUrl.'/transactions/status', [
+        $unknown = ['verified' => false, 'status' => 'unknown'];
+        if (! app()->environment('staging', 'testing')
+            || $this->settings?->mode !== 'sandbox'
+            || (int) $this->settings?->environment_id !== 15
+            || $this->settings?->getSetting('test_mode') !== true
+            || $this->settings?->getSetting('test_business_id') !== $this->businessId
+            || $this->settings?->getSetting('test_api_key') !== $this->apiKey
+            || ! is_string($this->apiKey) || $this->apiKey === ''
+            || ! is_string($this->businessId) || $this->businessId === ''
+            || ! preg_match('/\Akursa-marketplace-[0-9a-f-]{36}\z/', $reference)
+            || $expectedXaf < 1 || $expectedXaf > 10000000) {
+            return $unknown;
+        }
+
+        $lookup = new Transaction([
+            'transaction_id' => $reference, 'converted_amount' => $expectedXaf,
+            'expected_amount' => $expectedXaf, 'expected_currency' => 'XAF',
+        ]);
+        try {
+            $result = $this->verifyViaStatusApi($lookup, strictMarketplaceXaf: true);
+
+            return ($result['status'] ?? null) === 'unknown'
+                ? ($this->verifyViaPaidList($lookup, strictMarketplaceXaf: true) ?? $result)
+                : $result;
+        } catch (ConnectionException) {
+            return $unknown;
+        }
+    }
+
+    private function verifyViaStatusApi(Transaction $transaction, bool $strictMarketplaceXaf = false): array
+    {
+        $request = Http::timeout($strictMarketplaceXaf ? 5 : 20);
+        if ($strictMarketplaceXaf) {
+            $request->connectTimeout(3)->withOptions(['allow_redirects' => false]);
+        }
+        $response = $request->post($this->apiBaseUrl.'/transactions/status', [
             'apiKey' => $this->apiKey,
             'businessId' => $this->businessId,
             'productId' => $transaction->transaction_id,
@@ -534,7 +575,8 @@ class TaraMoneyGateway implements PaymentGatewayInterface
         }
 
         $body = $response->json();
-        $payment = json_decode((string) ($body['payload'] ?? ''), true);
+        $payload = $body['payload'] ?? null;
+        $payment = $strictMarketplaceXaf && is_array($payload) ? $payload : (is_string($payload) ? json_decode($payload, true) : null);
         if (! is_array($payment)
             || (string) ($payment['productId'] ?? '') !== $transaction->transaction_id
             || ! hash_equals((string) $this->businessId, (string) ($payment['businessId'] ?? ''))
@@ -550,7 +592,8 @@ class TaraMoneyGateway implements PaymentGatewayInterface
 
         $expectedXaf = $transaction->converted_amount;
         $paidXaf = $payment['amount'] ?? null;
-        if ($expectedXaf === null || ! is_numeric($paidXaf)
+        if (($strictMarketplaceXaf && ! $this->isExactXafReceipt($payment, $paidXaf, $expectedXaf))
+            || $expectedXaf === null || ! is_numeric($paidXaf)
             || (int) $paidXaf !== (int) $expectedXaf
             || empty($payment['paymentId'])) {
             Log::warning('[TaraMoneyGateway] Paid transaction failed amount or ID validation', [
@@ -577,15 +620,19 @@ class TaraMoneyGateway implements PaymentGatewayInterface
      * Last-resort verification for Payment Links: find the product in Tara's
      * paid-collections list and validate the captured amount.
      */
-    private function verifyViaPaidList(Transaction $transaction): ?array
+    private function verifyViaPaidList(Transaction $transaction, bool $strictMarketplaceXaf = false): ?array
     {
         $expectedXaf = $transaction->converted_amount;
         if ($expectedXaf === null || ! is_numeric($expectedXaf)) {
             return null;
         }
 
-        for ($start = 0; $start < 500; $start += 100) {
-            $response = Http::timeout(20)->post($this->apiBaseUrl.'/paid/transactionlist', [
+        for ($start = 0; $start < ($strictMarketplaceXaf ? 100 : 500); $start += 100) {
+            $request = Http::timeout($strictMarketplaceXaf ? 5 : 20);
+            if ($strictMarketplaceXaf) {
+                $request->connectTimeout(3)->withOptions(['allow_redirects' => false]);
+            }
+            $response = $request->post($this->apiBaseUrl.'/paid/transactionlist', [
                 'apiKey' => $this->apiKey,
                 'businessId' => $this->businessId,
                 'start' => $start,
@@ -607,7 +654,11 @@ class TaraMoneyGateway implements PaymentGatewayInterface
                 }
 
                 $paidXaf = $item['dailyAmount'] ?? null;
-                if (! is_numeric($paidXaf) || (int) $paidXaf !== (int) $expectedXaf) {
+                if (($strictMarketplaceXaf
+                        && (! $this->isExactXafReceipt($item, $paidXaf, $expectedXaf)
+                            || (isset($item['businessId']) && ! hash_equals($this->businessId, (string) $item['businessId']))
+                            || ! is_string($item['identifier'] ?? null) || trim($item['identifier']) === ''))
+                    || ! is_numeric($paidXaf) || (int) $paidXaf !== (int) $expectedXaf) {
                     Log::warning('[TaraMoneyGateway] Paid collection failed amount validation', [
                         'transaction_id' => $transaction->transaction_id,
                         'expected_xaf' => $expectedXaf,
@@ -636,6 +687,13 @@ class TaraMoneyGateway implements PaymentGatewayInterface
         }
 
         return null;
+    }
+
+    private function isExactXafReceipt(array $receipt, mixed $amount, mixed $expected): bool
+    {
+        return ($receipt['currency'] ?? null) === 'XAF'
+            && (is_int($amount) || (is_string($amount) && preg_match('/\A[1-9][0-9]{0,9}(?:\.0{1,2})?\z/', $amount)))
+            && (int) $amount === (int) $expected;
     }
 
     /**

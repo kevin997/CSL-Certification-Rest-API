@@ -156,6 +156,8 @@ if (app()->environment('staging', 'testing')) {
     Route::post('/internal/marketplace/collection/{operation}', MarketplaceStagingCollectionController::class)
         ->whereIn('operation', ['start', 'readback'])
         ->middleware('throttle:30,1');
+    Route::post('/marketplace/sandbox/tara-notification', \App\Http\Controllers\Api\MarketplaceStagingTaraNotificationController::class)
+        ->middleware('throttle:15,1');
 }
 
 // Onboarding Routes

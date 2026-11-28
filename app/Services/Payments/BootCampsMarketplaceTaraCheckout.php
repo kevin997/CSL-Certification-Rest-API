@@ -2,6 +2,7 @@
 
 namespace App\Services\Payments;
 
+use App\Services\PaymentGateways\TaraMoneyGateway;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
@@ -94,21 +95,15 @@ final class BootCampsMarketplaceTaraCheckout
             return $this->storedResult($row);
         }
 
-        $response = $this->tara('transactions/status', [
-            'apiKey' => $gateway->settings['test_api_key'],
-            'businessId' => $row->merchant_id,
-            'productId' => $row->provider_reference,
-        ]);
-        $payload = $response['payload'] ?? null;
-        $payment = is_string($payload) ? json_decode($payload, true) : $payload;
-        if (! $this->success($response) || ! is_array($payment) || ! $this->success($payment)) {
-            return $this->storedResult($row);
-        }
+        // This typed verification mode is not part of the generic gateway interface.
+        $adapter = new TaraMoneyGateway;
+        $adapter->initialize($gateway);
+        $receipt = $adapter->verifySandboxMarketplaceReceipt($row->provider_reference, (int) $row->amount_minor);
+        $paymentId = $receipt['paymentId'] ?? null;
 
-        $amount = $payment['amount'] ?? null;
-        $paidAmount = is_int($amount) ? $amount : (is_string($amount) && preg_match('/\A[1-9][0-9]{0,9}\z/', $amount) ? (int) $amount : null);
-        $paymentId = $payment['paymentId'] ?? null;
-        if (! is_string($paymentId) || trim($paymentId) === '' || strlen($paymentId) > 191
+        if (($receipt['verified'] ?? false) !== true
+            || ($receipt['status'] ?? null) !== 'success'
+            || ! is_string($paymentId) || trim($paymentId) === '' || strlen($paymentId) > 191
             || ! $this->boundary->matchesCapturedReceipt([
                 'attempt_id' => $row->id, 'gateway_id' => (int) $row->gateway_id,
                 'merchant_id' => $row->merchant_id, 'provider_reference' => $row->provider_reference,
@@ -116,8 +111,8 @@ final class BootCampsMarketplaceTaraCheckout
             ], [
                 'status' => 'captured',
                 'attempt_id' => $row->id, 'gateway_id' => (int) $gateway->getKey(),
-                'merchant_id' => $payment['businessId'] ?? null, 'provider_reference' => $payment['productId'] ?? null,
-                'amount_minor' => $paidAmount, 'currency' => $payment['currency'] ?? null,
+                'merchant_id' => $gateway->settings['test_business_id'], 'provider_reference' => $receipt['productId'] ?? null,
+                'amount_minor' => $receipt['paid_amount_xaf'] ?? null, 'currency' => $receipt['currency'] ?? null,
             ])) {
             return $this->storedResult($row);
         }
