@@ -3,6 +3,7 @@
 namespace App\Services\Payments;
 
 use App\Models\Environment;
+use App\Models\PaymentGatewaySetting;
 use App\Services\EnvironmentPaymentConfigService;
 
 /**
@@ -20,6 +21,14 @@ final class BootCampsMarketplaceCollection
 
     /** @return array{gateway_id: int, code: 'taramoney', mode: 'sandbox'}|null */
     public function discover(): ?array
+    {
+        $gateway = $this->sandboxGateway();
+
+        return $gateway ? ['gateway_id' => (int) $gateway->getKey(), 'code' => 'taramoney', 'mode' => 'sandbox'] : null;
+    }
+
+    /** @internal Server-side collection only; never serialize this model. */
+    public function sandboxGateway(): ?PaymentGatewaySetting
     {
         $owner = self::OWNER_ENVIRONMENT_ID;
         if (! $this->enabled() || ! Environment::query()->whereKey($owner)->where('is_active', true)->exists()) {
@@ -53,7 +62,7 @@ final class BootCampsMarketplaceCollection
             return null;
         }
 
-        return ['gateway_id' => (int) $gateway->getKey(), 'code' => 'taramoney', 'mode' => 'sandbox'];
+        return $gateway;
     }
 
     /**

@@ -39,6 +39,9 @@ return [
 
     'marketplace' => [
         'enable_staging_collection' => env('MARKETPLACE_ENABLE_STAGING_COLLECTION', false),
+        'return_url' => env('MARKETPLACE_STAGING_RETURN_URL'),
+        'webhook_url' => env('MARKETPLACE_STAGING_WEBHOOK_URL'),
+        'tara_checkout_hosts' => array_values(array_filter(array_map('trim', explode(',', (string) env('MARKETPLACE_STAGING_TARA_CHECKOUT_HOSTS', ''))))),
     ],
 
 ];
