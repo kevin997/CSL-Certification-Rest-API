@@ -37,4 +37,8 @@ return [
         'environment_id' => env('CENTRALIZED_PAYMENT_ENVIRONMENT_ID'),
     ],
 
+    'marketplace' => [
+        'enable_staging_collection' => env('MARKETPLACE_ENABLE_STAGING_COLLECTION', false),
+    ],
+
 ];
