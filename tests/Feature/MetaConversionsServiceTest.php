@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Services\MetaConversionsService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -275,6 +276,88 @@ class MetaConversionsServiceTest extends TestCase
         $this->artisan('meta:reconcile-purchases')->expectsOutput('Reconciled 0 confirmed paid orders.')->assertSuccessful();
         Http::assertSentCount(1);
         Http::assertSent(fn (Request $request) => str_contains($request->url(), '/1636552768056179/events'));
+    }
+
+    public function test_form_events_are_delivered_once_to_each_authorized_pixel(): void
+    {
+        config(['services.meta_conversions.pixel_ids' => ['1517457506666848']]);
+        $submission = $this->submission();
+        Http::preventStrayRequests();
+        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
+        $meta = app(MetaConversionsService::class);
+
+        $meta->formCompleted($submission, true);
+        $meta->formCompleted($submission, true);
+
+        Http::assertSentCount(4);
+        $this->assertEqualsCanonicalizing([
+            ['1517457506666848', 'Lead'],
+            ['1636552768056179', 'Lead'],
+            ['1517457506666848', 'CompleteRegistration'],
+            ['1636552768056179', 'CompleteRegistration'],
+        ], collect(Http::recorded())->map(fn ($pair) => [
+            basename(dirname(parse_url($pair[0]->url(), PHP_URL_PATH))),
+            $pair[0]['data'][0]['event_name'],
+        ])->all());
+    }
+
+    public function test_recovery_delivers_to_the_missing_pixel_without_resending_the_accepted_purchase(): void
+    {
+        config(['services.meta_conversions.pixel_ids' => ['1517457506666848']]);
+        $submission = $this->submission();
+        $this->order->forceFill([
+            'type' => Order::TYPE_SALES_FORM,
+            'sales_form_submission_id' => $submission->id,
+        ])->save();
+        $paidAt = now()->subHours(2);
+        Transaction::create([
+            'environment_id' => $this->environment->id,
+            'order_id' => $this->order->id,
+            'customer_id' => $this->user->id,
+            'customer_email' => 'buyer@example.test',
+            'payment_method' => 'stripe',
+            'amount' => 8.38,
+            'total_amount' => 8.38,
+            'currency' => 'USD',
+            'status' => Transaction::STATUS_COMPLETED,
+            'verified_at' => $paidAt,
+            'paid_at' => $paidAt,
+        ]);
+        DB::table('meta_purchase_recovery_state')->where('id', 1)->update(['started_at' => now()->subDay()]);
+        DB::table('meta_purchase_deliveries')->insert([
+            'order_id' => $this->order->id,
+            'pixel_id' => '1517457506666848',
+            'event_time' => $paidAt,
+            'available_at' => $paidAt,
+            'attempts' => 1,
+            'delivered_at' => $paidAt->copy()->addSeconds(2),
+            'last_http_status' => 200,
+            'created_at' => $paidAt,
+            'updated_at' => $paidAt,
+        ]);
+        Http::preventStrayRequests();
+        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
+
+        $this->artisan('meta:reconcile-purchases')->expectsOutput('Reconciled 1 confirmed paid orders.')->assertSuccessful();
+        $this->artisan('meta:reconcile-purchases')->expectsOutput('Reconciled 0 confirmed paid orders.')->assertSuccessful();
+
+        Http::assertSentCount(1);
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), '/1636552768056179/events')
+            && $request['data'][0]['event_name'] === 'Purchase'
+            && $request['data'][0]['event_id'] === 'purchase:order:'.$this->order->id
+            && $request['data'][0]['event_time'] === $paidAt->timestamp);
+        $this->assertDatabaseHas('meta_purchase_deliveries', [
+            'order_id' => $this->order->id,
+            'pixel_id' => '1517457506666848',
+            'attempts' => 1,
+            'delivered_at' => $paidAt->copy()->addSeconds(2)->toDateTimeString(),
+        ]);
+        $this->assertDatabaseHas('meta_purchase_deliveries', [
+            'order_id' => $this->order->id,
+            'pixel_id' => '1636552768056179',
+            'attempts' => 1,
+            'last_http_status' => 200,
+        ]);
     }
 
     private function submission(): SalesFormSubmission
