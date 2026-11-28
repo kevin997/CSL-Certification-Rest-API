@@ -163,6 +163,15 @@ class MetaConversionsService
         $configured = $this->pixelIds();
         $target = config('services.meta_conversions.attribution_pixel_id');
         if ($target === null || $target === '') {
+            // This is the named Kursa Pixel in Meta Events Manager. It already
+            // receives confirmed BootCamps orders. Never assume that the older
+            // CSL brand dataset or another host is the same destination.
+            $kursaPixel = '1517457506666848';
+            if ($this->attributionHosts() === ['bootcamps.csl-brands.com']
+                && in_array($kursaPixel, $configured, true)) {
+                return [$kursaPixel];
+            }
+
             return count($configured) === 1 ? $configured : [];
         }
 
