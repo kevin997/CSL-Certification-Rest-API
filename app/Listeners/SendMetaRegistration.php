@@ -2,14 +2,16 @@
 
 namespace App\Listeners;
 
-use App\Events\SalesFormSubmitted;
-use App\Services\MetaConversionsService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 
+/**
+ * Retained to drain serialized pre-consent listener jobs during rollout.
+ * No event type here: Laravel does not register it for new form submissions.
+ */
 class SendMetaRegistration implements ShouldQueue
 {
-    public function handle(SalesFormSubmitted $event): void
+    public function handle(mixed $event): void
     {
-        app(MetaConversionsService::class)->registration($event->submission);
+        // A legacy queued job carries no ad measurement authorization.
     }
 }

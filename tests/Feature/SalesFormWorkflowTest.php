@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Events\MetaSalesFormCompleted;
 use App\Events\OrderCompleted;
 use App\Events\OrderPlaced;
 use App\Listeners\ProcessOrderItems;
@@ -11,6 +12,7 @@ use App\Models\Block;
 use App\Models\Course;
 use App\Models\Enrollment;
 use App\Models\Environment;
+use App\Models\MarketingConsent;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\ProductAsset;
@@ -19,6 +21,7 @@ use App\Models\SalesFormField;
 use App\Models\SalesFormSubmission;
 use App\Models\Template;
 use App\Models\User;
+use App\Services\MetaConversionsService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Mail;
@@ -522,10 +525,47 @@ class SalesFormWorkflowTest extends TestCase
             ->where('email', 'guest-password@example.com')
             ->firstOrFail();
 
-        $this->assertSame('fb.1.1700000000000.111111111.ABCDEF', $submission->meta_fbp);
-        $this->assertSame('fb.1.1700000000000.AbCdEfGh.ABCDEF', $submission->meta_fbc);
-        $this->assertSame('https://l.facebook.com/', $submission->referrer_url);
-        $this->assertNotNull($submission->client_ip);
-        $this->assertSame('MetaTest/1.0', $submission->client_user_agent);
+        $this->assertNull($submission->meta_fbp);
+        $this->assertNull($submission->meta_fbc);
+        $this->assertNull($submission->referrer_url);
+        $this->assertNull($submission->client_ip);
+        $this->assertNull($submission->client_user_agent);
+        $response->assertJsonPath('meta_registration_event_id', null);
+    }
+
+    public function test_real_form_submission_stores_opt_in_and_accepts_a_long_click_identifier(): void
+    {
+        Event::fake([MetaSalesFormCompleted::class]);
+        Mail::fake();
+        $this->environment->update(['primary_domain' => 'bootcamps.csl-brands.com', 'domain_verified_at' => now()]);
+        config(['services.meta_conversions.access_token' => 'synthetic-token']);
+        $form = $this->makePublishedForm();
+        $fbc = 'fb.1.1700000000000.'.str_repeat('A', 350);
+        $payload = [
+            'name' => 'Synthetic Learner',
+            'email' => 'synthetic-learner@example.test',
+            'answers' => ['city' => 'Douala'],
+            'meta' => [
+                'ads_measurement_consent' => true,
+                'consent_version' => MetaConversionsService::ADS_CONSENT_VERSION,
+                'fbp' => 'fb.1.1700000000000.12345',
+                'fbc' => $fbc,
+                'referrer_url' => 'https://example.test/?internal_token=fictional',
+            ],
+        ];
+        $headers = ['Origin' => 'https://bootcamps.csl-brands.com', 'User-Agent' => 'MetaTest/1.0'];
+        $response = $this->postJson("/api/sales-forms/public/{$form->slug}/submit", $payload, $headers)->assertCreated();
+        $id = $response->json('submission_id');
+        $response->assertJsonPath('meta_registration_event_id', 'registration:submission:'.$id);
+        $submission = SalesFormSubmission::withoutGlobalScopes()->findOrFail($id);
+        $this->assertSame($fbc, $submission->meta_fbc);
+        $this->assertNull($submission->referrer_url);
+        $this->assertTrue(MarketingConsent::isGranted($submission, MetaConversionsService::ADS_CONSENT_CHANNEL));
+        Event::assertDispatched(MetaSalesFormCompleted::class, fn (MetaSalesFormCompleted $event) => $event->createdLearnerAccount && $event->submission->id === $id);
+
+        $payload['meta']['fbc'] = ['malformed-do-not-block'];
+        $this->postJson("/api/sales-forms/public/{$form->slug}/submit", $payload, $headers)->assertCreated()
+            ->assertJsonPath('meta_registration_event_id', null)->assertJsonPath('user_existed', true);
+        $this->assertNull(SalesFormSubmission::withoutGlobalScopes()->latest('id')->firstOrFail()->meta_fbc);
     }
 }

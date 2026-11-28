@@ -38,6 +38,13 @@ return [
             'trim',
             explode(',', (string) env('META_PIXEL_IDS', ''))
         ))),
+        // These exact academy hosts may report opted-in native form/Pixel events to
+        // this deployment's dataset. Never inherit pixels on arbitrary tenant hosts.
+        'attribution_hosts' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('META_ATTRIBUTION_HOSTS', 'bootcamps.csl-brands.com'))
+        ))),
+        'attribution_pixel_id' => env('META_ATTRIBUTION_PIXEL_ID'),
         'access_token' => env('META_CONVERSIONS_ACCESS_TOKEN'),
         'api_version' => env('META_CONVERSIONS_API_VERSION', 'v23.0'),
     ],
