@@ -523,6 +523,11 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     Route::put('/product-reviews/{id}', [ProductReviewController::class, 'update']);
     Route::delete('/product-reviews/{id}', [ProductReviewController::class, 'destroy']);
 
+    if (app()->environment('staging', 'testing')) {
+        Route::post('/marketplace/sandbox/templates/{templateId}/import', \App\Http\Controllers\Api\MarketplaceStagingImportController::class)
+            ->whereNumber('templateId')->middleware(['academy.staff', 'throttle:15,1']);
+    }
+
     // Template routes
     Route::get('/templates', [TemplateController::class, 'index']);
     Route::post('/templates', [TemplateController::class, 'store']);

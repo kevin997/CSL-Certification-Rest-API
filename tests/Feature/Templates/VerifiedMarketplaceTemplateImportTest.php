@@ -20,7 +20,10 @@ use App\Services\Templates\VerifiedMarketplaceTemplateAccess;
 use App\Services\Templates\VerifiedMarketplaceTemplatePurchase;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 class VerifiedMarketplaceTemplateImportTest extends TestCase
@@ -43,8 +46,11 @@ class VerifiedMarketplaceTemplateImportTest extends TestCase
 
         $this->buyer = User::factory()->create(['role' => UserRole::INDIVIDUAL_TEACHER]);
         $this->seller = User::factory()->create(['role' => UserRole::INDIVIDUAL_TEACHER]);
-        $this->sourceAcademy = Environment::factory()->create(['owner_id' => $this->seller->id]);
-        $this->buyerAcademy = Environment::factory()->create(['owner_id' => $this->buyer->id]);
+        $this->sourceAcademy = Environment::factory()->create(['id' => 15, 'owner_id' => $this->seller->id]);
+        $this->buyerAcademy = Environment::factory()->create([
+            'owner_id' => $this->buyer->id, 'primary_domain' => 'buyer-marketplace.example.test',
+            'domain_verified_at' => now(), 'is_active' => true,
+        ]);
         $this->source = (new Template)->forceFill([
             'title' => 'Atelier fictif', 'description' => 'Support pédagogique original',
             'template_code' => 'FIXTURE', 'environment_id' => $this->sourceAcademy->id,
@@ -105,6 +111,44 @@ class VerifiedMarketplaceTemplateImportTest extends TestCase
         ]);
         $this->assertSame($copy->id, $importer->import($this->buyer, $this->buyerAcademy->id, $this->source->id)->id);
         $this->assertDatabaseCount('templates', 2);
+    }
+
+    public function test_authenticated_sandbox_route_imports_only_from_authoritative_checkout_evidence(): void
+    {
+        $lesson = $this->activity('text', 1);
+        TextContent::create([
+            'activity_id' => $lesson->id, 'title' => 'Aperçu', 'format' => 'html',
+            'content' => '<p>Contenu pédagogique original.</p>', 'created_by' => $this->seller->id,
+        ]);
+        $secret = str_repeat('v', 36);
+        $providerUrl = 'https://marketplace.example.test/api/internal/marketplace/verified-entitlement';
+        $proof = [
+            'receipt_id' => 'b03052ea-3d51-401f-8eca-6cb440417971',
+            'buyer_id' => $this->buyer->id, 'template_id' => $this->source->id, 'source_academy_id' => 15,
+        ];
+        config([
+            'payments.marketplace.transport_secret' => $secret,
+            'payments.marketplace.entitlements_url' => 'https://marketplace.example.test',
+            'payments.marketplace.enable_staging_collection' => true,
+        ]);
+        Http::preventStrayRequests()->fake([$providerUrl => Http::sequence()
+            ->push([...$proof, 'buyer_id' => $this->seller->id])
+            ->push($proof)->push($proof)]);
+        Sanctum::actingAs($this->buyer);
+        $url = 'https://buyer-marketplace.example.test/api/marketplace/sandbox/templates/'.$this->source->id.'/import';
+        $this->postJson($url, ['receipt_id' => $proof['receipt_id']])->assertUnprocessable();
+        Http::assertNothingSent();
+        $this->postJson($url)->assertForbidden();
+        $id = $this->postJson($url)->assertOk()->assertJsonPath('status', 'draft')->json('template_id');
+        $this->postJson($url)->assertOk()->assertExactJson(['template_id' => $id, 'status' => 'draft']);
+        $this->assertDatabaseCount('verified_marketplace_template_imports', 1);
+        $this->assertDatabaseHas('templates', [
+            'id' => $id, 'environment_id' => $this->buyerAcademy->id, 'created_by' => $this->buyer->id,
+            'status' => 'draft', 'is_public' => false,
+        ]);
+        Http::assertSent(fn (Request $request) => $request->url() === $providerUrl
+            && $request->hasHeader('Authorization', 'Bearer '.$secret)
+            && $request->data() === ['buyer_id' => $this->buyer->id, 'template_id' => $this->source->id]);
     }
 
     public function test_legacy_purchase_flag_is_not_a_verified_purchase(): void
