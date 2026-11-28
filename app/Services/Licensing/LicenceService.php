@@ -607,7 +607,7 @@ class LicenceService
             $lines = [
                 "🎉 Bienvenue sur KURSA, {$user->name} !",
                 '',
-                "Votre académie *{$environment->name}* est prête :",
+                "Votre espace de formation *{$environment->name}* est prêt :",
                 TenantUrl::to($environment, '/'),
                 '',
             ];
@@ -621,7 +621,7 @@ class LicenceService
             $lines[] = '---';
             $lines[] = "🎉 Welcome to KURSA, {$user->name}!";
             $lines[] = '';
-            $lines[] = "Your academy *{$environment->name}* is ready:";
+            $lines[] = "Your training space *{$environment->name}* is ready:";
             $lines[] = TenantUrl::to($environment, '/');
 
             if ($passwordSetUrl !== null && $passwordSetUrl !== '') {

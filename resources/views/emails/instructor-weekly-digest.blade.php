@@ -1,11 +1,11 @@
-@component('emails.partials.email-layout', ['branding' => $branding, 'title' => 'Weekly Campus Report'])
+@component('emails.partials.email-layout', ['branding' => $branding, 'title' => 'Weekly training space report'])
 
 {{-- Hero Section --}}
 <table style="border-collapse: collapse; border-spacing: 0; width: 100%;" border="0" cellpadding="0" cellspacing="0">
     <tr>
         <td style="background: linear-gradient(135deg, {{ $branding['primary_color'] }}dd 0%, {{ $branding['primary_color'] }} 100%); padding: 36px 40px; text-align: center;">
             <p style="margin: 0 0 4px; font-size: 14px; font-weight: 500; color: rgba(255,255,255,0.8);">Weekly Report</p>
-            <h1 style="margin: 0 0 6px; font-weight: 800; font-size: 24px; color: #ffffff;">📊 Your Campus This Week</h1>
+            <h1 style="margin: 0 0 6px; font-weight: 800; font-size: 24px; color: #ffffff;">📊 Your training space this week</h1>
             <p style="margin: 0; font-size: 13px; color: rgba(255,255,255,0.7);">{{ now()->subDays(7)->format('M d') }} — {{ now()->format('M d, Y') }}</p>
         </td>
     </tr>

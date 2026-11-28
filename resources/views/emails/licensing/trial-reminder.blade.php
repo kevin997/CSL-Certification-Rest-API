@@ -18,9 +18,9 @@
                     <tr>
                         <td style="padding:32px;">
                             @if ($marker === 'trial_day_17')
-                                <h1 style="margin:0 0 12px;font-size:22px;">Your academy is still here</h1>
+                                <h1 style="margin:0 0 12px;font-size:22px;">Your training space is still here</h1>
                                 <p style="margin:0 0 16px;line-height:1.6;color:#444;">
-                                    Your White Label trial ended, and your academy is now on the Free Forever plan.
+                                    Your White Label trial ended, and your training space is now on the Free Forever plan.
                                     Nothing was deleted — your courses, learners and certificates are safe.
                                     Upgrade any time to bring back custom domains, full branding and premium tools.
                                 </p>
@@ -32,7 +32,7 @@
                                         <strong>{{ $trialEndsAt->format('F j, Y') }}</strong>.
                                     @endif
                                     Upgrade before it ends to keep your custom domain, full branding and every premium capability.
-                                    If you do nothing, your academy safely returns to Free Forever — no data is ever deleted.
+                                    If you do nothing, your training space safely returns to Free Forever — no data is ever deleted.
                                 </p>
                             @endif
                             <p style="margin:24px 0 0;">

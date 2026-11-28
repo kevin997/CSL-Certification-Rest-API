@@ -53,6 +53,8 @@ class RetentionCopywriterAgent implements Agent, HasStructuredOutput
            for. At most one emoji, and only if it earns its place.
         5. If nothing new can honestly be said, write the plainest useful
            reminder rather than manufacturing urgency.
+        6. Refer to the KURSA product as a training space in English and an
+           espace de formation in French. Keep actual organization names unchanged.
         PROMPT;
     }
 

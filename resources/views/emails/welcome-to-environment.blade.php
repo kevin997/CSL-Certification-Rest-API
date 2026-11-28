@@ -70,7 +70,7 @@
                     </h2>
                     <p style="margin: 0; font-weight: 400; font-size: 15px; line-height: 1.7; color: #717882;">
                         Thank you for joining <strong style="color: {{ $branding['primary_color'] }};">{{ $branding['company_name'] }}</strong>.
-                        We're excited to have you on board! Your account has been created and you can now access the learning environment.
+                        We're excited to have you on board! Your account has been created and you can now access your training space.
                     </p>
                 </td>
             </tr>

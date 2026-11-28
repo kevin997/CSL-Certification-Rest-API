@@ -35,7 +35,7 @@ class TrialReminderMail extends Mailable implements ShouldQueue
             'trial_day_7' => 'One week left on your White Label trial',
             'trial_day_12' => 'Your White Label trial ends in 2 days',
             'trial_day_14' => 'Your White Label trial ends today',
-            'trial_day_17' => 'Come back to White Label — your academy is waiting',
+            'trial_day_17' => 'Your training space is still here. Return to White Label anytime.',
             default => 'About your KURSA White Label trial',
         };
 

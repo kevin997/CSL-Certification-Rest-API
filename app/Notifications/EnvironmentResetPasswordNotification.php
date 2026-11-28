@@ -82,7 +82,7 @@ class EnvironmentResetPasswordNotification extends Notification implements Shoul
             ->subject('Reset Password Notification for ' . $environmentName)
             ->greeting('Hello!')
             ->line('You are receiving this email because we received a password reset request for your account on ' . $environmentName . '.')
-            ->line('This is for your environment-specific login with email: ' . $this->environmentEmail)
+            ->line('Use this email to sign in to your training space: ' . $this->environmentEmail)
             ->action('Reset Password', $url)
             ->line('This password reset link will expire in 60 minutes.')
             ->line('If you did not request a password reset, no further action is required.');

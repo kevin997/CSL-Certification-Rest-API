@@ -34,6 +34,8 @@ class TenantLinksTest extends TestCase
         $this->assertStringContainsString('app.getkursa.space', $with['pendingDomainNotice']);
         $this->assertStringContainsString('acme.getkursa.space', $with['pendingDomainNotice']);
         $this->assertStringContainsString('app.getkursa.space', $html);
+        $this->assertStringContainsString('Your training space is available at', $html);
+        $this->assertStringContainsString('acme.getkursa.space', $html);
     }
 
     public function test_the_password_set_mail_links_to_the_tenant_domain_once_live(): void
@@ -56,9 +58,16 @@ class TenantLinksTest extends TestCase
         $pending = Environment::factory()->create([
             'primary_domain' => 'acme.getkursa.space',
             'owner_id' => $owner->id,
+            'name' => 'River Academy',
         ]);
 
-        $setup = (new EnvironmentSetupMail($pending, $owner, $owner->email, 'pw'))->content()->with;
+        $mail = new EnvironmentSetupMail($pending, $owner, $owner->email, 'pw');
+        $setup = $mail->content()->with;
+        $html = $mail->render();
+
+        $this->assertSame('Your training space “River Academy” is ready', $mail->envelope()->subject);
+        $this->assertStringContainsString('Open your training space', $html);
+        $this->assertStringContainsString('River Academy', $html);
         $this->assertSame('https://app.getkursa.space/auth/login?environment_id='.$pending->id, $setup['loginUrl']);
         $this->assertNotNull($setup['pendingDomainNotice']);
 
