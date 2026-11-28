@@ -523,8 +523,8 @@ class TaraMoneyGateway implements PaymentGatewayInterface
 
     /**
      * Reuse the KURSA receipt lookups for one staged, already-bound Marketplace
-     * reference. Unlike legacy order readers, the new flow requires explicit
-     * XAF, an exact whole amount, scoped test credentials and a payment ID.
+     * reference, amount and merchant. Marketplace payment links set an exact
+     * whole FCFA price; Tara can omit currency in its authenticated receipts.
      * This neither creates a checkout nor settles a core order.
      */
     public function verifySandboxMarketplaceReceipt(string $reference, int $expectedXaf): array
@@ -592,7 +592,7 @@ class TaraMoneyGateway implements PaymentGatewayInterface
 
         $expectedXaf = $transaction->converted_amount;
         $paidXaf = $payment['amount'] ?? null;
-        if (($strictMarketplaceXaf && ! $this->isExactXafReceipt($payment, $paidXaf, $expectedXaf))
+        if (($strictMarketplaceXaf && ! $this->matchesMarketplaceHostedReceipt($payment, 'amount', 'paymentId', $expectedXaf))
             || $expectedXaf === null || ! is_numeric($paidXaf)
             || (int) $paidXaf !== (int) $expectedXaf
             || empty($payment['paymentId'])) {
@@ -655,9 +655,7 @@ class TaraMoneyGateway implements PaymentGatewayInterface
 
                 $paidXaf = $item['dailyAmount'] ?? null;
                 if (($strictMarketplaceXaf
-                        && (! $this->isExactXafReceipt($item, $paidXaf, $expectedXaf)
-                            || (isset($item['businessId']) && ! hash_equals($this->businessId, (string) $item['businessId']))
-                            || ! is_string($item['identifier'] ?? null) || trim($item['identifier']) === ''))
+                        && ! $this->matchesMarketplaceHostedReceipt($item, 'dailyAmount', 'identifier', $expectedXaf))
                     || ! is_numeric($paidXaf) || (int) $paidXaf !== (int) $expectedXaf) {
                     Log::warning('[TaraMoneyGateway] Paid collection failed amount validation', [
                         'transaction_id' => $transaction->transaction_id,
@@ -689,9 +687,23 @@ class TaraMoneyGateway implements PaymentGatewayInterface
         return null;
     }
 
-    private function isExactXafReceipt(array $receipt, mixed $amount, mixed $expected): bool
+    private function matchesMarketplaceHostedReceipt(array $receipt, string $amountKey, string $paymentIdKey, mixed $expected): bool
     {
-        return ($receipt['currency'] ?? null) === 'XAF'
+        // Tara's paymentlinks productPrice is denominated in whole FCFA. Its
+        // authenticated XAF receipts can omit currency; a conflicting supplied
+        // currency is still invalid. The receipt must name the bound merchant.
+        $merchant = $receipt['businessId'] ?? null;
+        $paymentId = $receipt[$paymentIdKey] ?? null;
+        $amount = $receipt[$amountKey] ?? null;
+        foreach (['currency', 'currencyCode', 'currency_code'] as $field) {
+            if (array_key_exists($field, $receipt) && $receipt[$field] !== 'XAF') {
+                return false;
+            }
+        }
+
+        return (is_string($merchant) || is_int($merchant))
+            && hash_equals((string) $this->businessId, (string) $merchant)
+            && is_string($paymentId) && trim($paymentId) !== '' && strlen($paymentId) <= 191
             && (is_int($amount) || (is_string($amount) && preg_match('/\A[1-9][0-9]{0,9}(?:\.0{1,2})?\z/', $amount)))
             && (int) $amount === (int) $expected;
     }

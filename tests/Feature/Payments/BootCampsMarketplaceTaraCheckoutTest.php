@@ -173,7 +173,7 @@ class BootCampsMarketplaceTaraCheckoutTest extends TestCase
         $this->assertDatabaseHas('marketplace_collection_attempts', ['id' => $second, 'provider_payment_id' => null]);
     }
 
-    public function test_hosted_checkout_uses_the_shared_paid_collection_fallback_and_requires_explicit_xaf(): void
+    public function test_hosted_checkout_accepts_omitted_currency_only_from_the_bound_merchant(): void
     {
         $row = ['productId' => 'kursa-marketplace-'.self::ATTEMPT, 'dailyAmount' => '600.00', 'identifier' => 'hosted-receipt'];
         Http::fake([
@@ -181,14 +181,35 @@ class BootCampsMarketplaceTaraCheckoutTest extends TestCase
             self::PROVIDER.'/transactions/status' => Http::response(['status' => 'FAILURE', 'message' => 'PAYMENT_FOR_TRANSACTION_NOT_FOUND']),
             self::PROVIDER.'/paid/transactionlist' => Http::sequence()
                 ->push(['transactionList' => [$row]])
-                ->push(['transactionList' => [$row + ['currency' => 'USD']]])
-                ->push(['transactionList' => [$row + ['currency' => 'XAF']]]),
+                ->push(['transactionList' => [$row + ['businessId' => 'other-merchant']]])
+                ->push(['transactionList' => [$row + ['businessId' => 'sandbox-fixture-merchant', 'currency' => 'USD']]])
+                ->push(['transactionList' => [array_replace($row, ['businessId' => 'sandbox-fixture-merchant', 'dailyAmount' => '599'])]])
+                ->push(['transactionList' => [$row + ['businessId' => 'sandbox-fixture-merchant']]]),
         ]);
         $s = app(BootCampsMarketplaceTaraCheckout::class);
         $this->assertSame('ready', $s->start(self::ATTEMPT, 600, 'XAF')['status']);
         $this->assertSame('pending', $s->readback(self::ATTEMPT)['status']);
         $this->assertSame('pending', $s->readback(self::ATTEMPT)['status']);
+        $this->assertSame('pending', $s->readback(self::ATTEMPT)['status']);
+        $this->assertSame('pending', $s->readback(self::ATTEMPT)['status']);
         $this->assertSame('hosted-receipt', $s->readback(self::ATTEMPT)['provider_payment_id']);
+    }
+
+    public function test_the_existing_status_api_can_prove_the_exact_hosted_xaf_amount_without_a_currency_field(): void
+    {
+        $receipt = $this->receipt();
+        $payment = json_decode($receipt['payload'], true, flags: JSON_THROW_ON_ERROR);
+        unset($payment['currency']);
+        $receipt['payload'] = json_encode($payment, JSON_THROW_ON_ERROR);
+        Http::fake([
+            self::PROVIDER.'/paymentlinks' => Http::response(['status' => 'SUCCESS', 'generalLink' => 'https://taramoney.com/pay/fixture']),
+            self::PROVIDER.'/transactions/status' => Http::response($receipt),
+            self::PROVIDER.'/paid/transactionlist' => Http::response(['transactionList' => []]),
+        ]);
+        $s = app(BootCampsMarketplaceTaraCheckout::class);
+        $this->assertSame('ready', $s->start(self::ATTEMPT, 600, 'XAF')['status']);
+        $this->assertSame('verified', $s->readback(self::ATTEMPT)['status']);
+        Http::assertSentCount(2);
     }
 
     public function test_notification_only_triggers_authoritative_verification(): void
