@@ -53,6 +53,70 @@ class TaraStatusVerificationTest extends TestCase
         ]);
     }
 
+    public function test_hosted_order_requests_tenant_success_and_failure_urls_separately_from_the_webhook(): void
+    {
+        $environment = Environment::findOrFail($this->transaction->environment_id);
+        $environment->update(['domain_verified_at' => now()]);
+        $this->transaction->forceFill([
+            'order_id' => 781,
+            'currency' => 'XAF',
+            'total_amount' => 4200,
+        ]);
+        $secondTenant = Environment::factory()->create();
+        $this->settings->forceFill(['environment_id' => $secondTenant->id]);
+        Http::preventStrayRequests();
+        Http::fake(['https://www.dklo.co/api/tara/paymentlinks' => Http::response([
+            'status' => 'SUCCESS', 'generalLink' => 'https://taramoney.com/pay/test-fixture',
+        ])]);
+
+        $gateway = new TaraMoneyGateway;
+        $gateway->initialize($this->settings);
+        $gateway->createPayment($this->transaction, [
+            'return_url' => 'https://unexpected.example.test/return',
+            'failure_url' => 'https://unexpected.example.test/error',
+        ]);
+
+        Http::assertSent(function ($request) use ($environment, $secondTenant) {
+            $success = parse_url((string) ($request->data()['successUrl'] ?? ''));
+            parse_str($success['query'] ?? '', $query);
+            $error = parse_url((string) ($request->data()['errorUrl'] ?? ''));
+            $webhook = parse_url((string) $request['webHookUrl']);
+
+            return $request->url() === 'https://www.dklo.co/api/tara/paymentlinks'
+                && ! array_key_exists('returnUrl', $request->data())
+                && ($success['scheme'] ?? null) === 'https'
+                && ($success['host'] ?? null) === 'tara.example.com'
+                && ($success['path'] ?? null) === '/checkout/'.$environment->id.'/success'
+                && $query === ['order' => '781', 'transaction' => 'TXN-tara-test', 'gateway' => 'taramoney']
+                && ($error['host'] ?? null) === 'tara.example.com'
+                && ($error['path'] ?? null) === '/checkout/'.$environment->id.'/failure'
+                && ($webhook['scheme'] ?? null) === 'https'
+                && str_ends_with($webhook['path'] ?? '', '/taramoney/'.$secondTenant->id);
+        });
+        $this->assertSame(Transaction::STATUS_PENDING, $this->transaction->fresh()->status);
+        $this->assertNull($this->transaction->fresh()->paid_at);
+    }
+
+    public function test_non_order_hosted_checkout_preserves_explicit_server_return_and_error_destinations(): void
+    {
+        $this->transaction->forceFill(['currency' => 'XAF', 'total_amount' => 4200]);
+        Http::preventStrayRequests();
+        Http::fake(['https://www.dklo.co/api/tara/paymentlinks' => Http::response([
+            'status' => 'SUCCESS', 'generalLink' => 'https://taramoney.com/pay/test-fixture',
+        ])]);
+
+        $gateway = new TaraMoneyGateway;
+        $gateway->initialize($this->settings);
+        $gateway->createPayment($this->transaction, [
+            'return_url' => 'https://existing.example.test/return?checkout_id=fixture',
+            'cancel_url' => 'https://existing.example.test/cancel?checkout_id=fixture',
+        ]);
+
+        Http::assertSent(fn ($r) => $r['successUrl'] === 'https://existing.example.test/return?checkout_id=fixture'
+            && $r['errorUrl'] === 'https://existing.example.test/cancel?checkout_id=fixture'
+            && ! array_key_exists('returnUrl', $r->data()));
+    }
+
     private function verify(array $providerPayload, string $outerStatus = 'SUCCESS'): array
     {
         Http::fake(['www.dklo.co/*' => Http::response([

@@ -7,6 +7,7 @@ use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\PaymentGatewaySetting;
 use App\Models\Transaction;
+use App\Support\Tenancy\TenantUrl;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -146,14 +147,32 @@ class TaraMoneyGateway implements PaymentGatewayInterface
                 'converted_amount_xaf' => $amountInXAF,
             ]);
 
-            // Create return and webhook URLs — TaraMoney rejects any HTTP link
+            // Hosted Tara links use successUrl/errorUrl for the browser.
+            // The merchant-scoped webhook remains the independent server path.
             $callbackEnvironmentId = $this->settings->environment_id ?: ($environmentId ?: 'platform');
-            $returnUrl = $this->ensureHttps(
-                $paymentData['return_url']
+            $reference = ['environment_id' => $callbackEnvironmentId, 'transaction_id' => $transaction->transaction_id];
+
+            if ($transaction->order_id && $environment) {
+                // Orders return to their own academy, even if another tenant
+                // owns the gateway. Do not relay request-supplied return hosts.
+                $checkoutPath = '/checkout/'.$environment->id;
+                $successUrl = TenantUrl::to($environment, $checkoutPath.'/success', [
+                    'order' => $transaction->order_id,
+                    'transaction' => $transaction->transaction_id,
+                    'gateway' => 'taramoney',
+                ]);
+                $errorUrl = TenantUrl::to($environment, $checkoutPath.'/failure');
+            } else {
+                $successUrl = $paymentData['return_url']
                     ?? $paymentData['success_url']
                     ?? $this->settings->success_url
-                    ?? route('api.transactions.callback.success', ['environment_id' => $callbackEnvironmentId])
-            );
+                    ?? route('api.transactions.callback.success', $reference);
+                $errorUrl = $paymentData['error_url']
+                    ?? $paymentData['failure_url']
+                    ?? $paymentData['cancel_url']
+                    ?? $this->settings->failure_url
+                    ?? route('api.transactions.callback.failure', $reference);
+            }
             $webhookUrl = $this->ensureHttps(
                 $paymentData['webhook_url']
                     ?? $this->settings->webhook_url
@@ -182,7 +201,8 @@ class TaraMoneyGateway implements PaymentGatewayInterface
                 'productPrice' => (int) $amountInXAF,
                 'productDescription' => $productDescription,
                 'productPictureUrl' => $productPictureUrl,
-                'returnUrl' => $returnUrl,
+                'successUrl' => $this->ensureHttps($successUrl),
+                'errorUrl' => $this->ensureHttps($errorUrl),
                 'webHookUrl' => $webhookUrl,
             ];
 
@@ -191,7 +211,8 @@ class TaraMoneyGateway implements PaymentGatewayInterface
                 'business_id_present' => ! empty($this->businessId),
                 'product_id' => $requestData['productId'],
                 'amount_xaf' => $requestData['productPrice'],
-                'return_url' => $returnUrl,
+                'success_url' => $successUrl,
+                'error_url' => $errorUrl,
                 'webhook_url' => $webhookUrl,
             ]);
 
