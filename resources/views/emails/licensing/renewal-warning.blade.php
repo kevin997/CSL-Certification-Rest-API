@@ -19,14 +19,14 @@
                         <td style="padding:32px;">
                             <h1 style="margin:0 0 12px;font-size:22px;">Renew to keep your premium features</h1>
                             <p style="margin:0 0 16px;line-height:1.6;color:#444;">
-                                We couldn't renew your KURSA licence, so your academy is now in a grace period.
+                                We couldn't renew your KURSA licence, so your training space is now in a grace period.
                                 @if ($graceEndsAt)
                                     Please update your payment before
                                     <strong>{{ $graceEndsAt->format('F j, Y') }}</strong>
                                     to avoid losing premium capabilities.
                                 @endif
                                 Your courses, learners and certificates are safe either way — if the grace period ends,
-                                your academy simply returns to Free Forever.
+                                your training space simply returns to Free Forever.
                             </p>
                             <p style="margin:24px 0 0;">
                                 <a href="{{ $manageUrl }}" style="display:inline-block;background:{{ $branding['secondary_color'] ?? '#f59c00' }};color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:8px;font-weight:600;">

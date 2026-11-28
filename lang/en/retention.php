@@ -4,11 +4,11 @@ return [
     'fallback_name' => 'there',
 
     // ── Instructors ──────────────────────────────────────────────
-    'instructor_trial_expiring' => "Hi :name 👋 Your KURSA trial is ending soon. Upgrade to a paid plan to keep uninterrupted access to your academy and learners ✨",
-    'instructor_no_course' => "Hi :name 👋 Your KURSA academy is ready, but it doesn't have any course yet. Create your first course in a few minutes and start training your learners 🚀",
+    'instructor_trial_expiring' => "Hi :name 👋 Your KURSA trial is ending soon. Upgrade to a paid plan to keep uninterrupted access to your training space and learners ✨",
+    'instructor_no_course' => "Hi :name 👋 Your KURSA training space is ready. Create your first course and give your learners a place to start 🚀",
     'instructor_no_product' => "Hi :name 👋 You've created courses, but no product to sell yet. Publish an offer to start generating revenue from your training 💰",
     'instructor_no_sales' => "Hi :name 👋 Your products are live but no sales yet? Let's talk about the best ways to attract your first learners 📣",
-    'instructor_inactive' => "Hi :name 👋 It's been a while! Log back into your KURSA academy to follow your learners and move your courses forward 💪",
+    'instructor_inactive' => "Hi :name 👋 It's been a while! Log back into your KURSA training space to check learner progress and pick up where you left off 💪",
 
     // ── Learners ─────────────────────────────────────────────────
     'learner_not_started' => "Hi :name 👋 You're enrolled in « :course » but haven't started yet. Launch your first lesson today, it only takes a few minutes 🎯",

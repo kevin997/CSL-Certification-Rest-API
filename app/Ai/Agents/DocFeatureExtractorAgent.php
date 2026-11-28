@@ -36,7 +36,7 @@ class DocFeatureExtractorAgent implements Agent, Conversational, HasStructuredOu
     {
         return <<<'PROMPT'
 You are analyzing internal documentation for KURSA, a multi-tenant course and
-certification platform. Instructors build branded academies on KURSA: they
+certification platform. Instructors build branded training spaces on KURSA: they
 create courses, quizzes, certificates, storefronts, and sales funnels, accept
 payments (including African mobile money), run live sessions, and chat with
 learners. Learners enroll, learn, and earn certificates.

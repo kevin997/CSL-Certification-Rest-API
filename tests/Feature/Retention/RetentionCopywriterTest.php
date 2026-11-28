@@ -57,6 +57,18 @@ class RetentionCopywriterTest extends TestCase
         return new RetentionCopywriter($generator);
     }
 
+    public function test_instructor_fallback_uses_kursa_training_space_terminology_in_each_locale(): void
+    {
+        foreach (['instructor_trial_expiring', 'instructor_no_course', 'instructor_inactive'] as $key) {
+            foreach (['fr' => 'espace de formation', 'en' => 'training space'] as $locale => $term) {
+                $copy = trans('retention.'.$key, ['name' => 'Awa'], $locale);
+                $this->assertStringContainsString($term, $copy);
+                $this->assertStringContainsString('Awa', $copy);
+                $this->assertStringNotContainsString(':name', $copy);
+            }
+        }
+    }
+
     public function test_a_usable_message_replaces_the_template(): void
     {
         $writer = $this->writer(fn () => ['fr' => 'Awa, il te reste 60% de Media Buying.', 'en' => 'Awa, 60% of Media Buying is still waiting.']);

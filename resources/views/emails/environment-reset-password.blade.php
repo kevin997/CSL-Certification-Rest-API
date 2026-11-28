@@ -88,7 +88,7 @@
             
             <p>You are receiving this email because we received a password reset request for your account on <strong>{{ $branding['company_name'] }}</strong>.</p>
             
-            <p>This is for your environment-specific login with email: <strong>{{ $environmentEmail }}</strong></p>
+            <p>Use this email to sign in to your training space: <strong>{{ $environmentEmail }}</strong></p>
             
             <p>
                 <a href="{{ $resetUrl }}" class="button">Reset Password</a>

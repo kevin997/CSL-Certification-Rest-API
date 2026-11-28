@@ -1,4 +1,4 @@
-@component('emails.partials.email-layout', ['branding' => $branding, 'title' => 'Your Environment is Ready'])
+@component('emails.partials.email-layout', ['branding' => $branding, 'title' => 'Your training space is ready'])
 
 {{-- Hero Section --}}
 <table style="border-collapse: collapse; border-spacing: 0; width: 100%;" border="0" cellpadding="0" cellspacing="0">
@@ -7,7 +7,7 @@
             <div style="width: 72px; height: 72px; background-color: rgba(245, 156, 0, 0.15); border-radius: 50%; margin: 0 auto 20px; line-height: 72px; font-size: 36px;">
                 🎉
             </div>
-            <h1 style="margin: 0 0 8px; font-weight: 800; font-size: 26px; line-height: 1.2; color: #ffffff;">Your Campus is Ready!</h1>
+            <h1 style="margin: 0 0 8px; font-weight: 800; font-size: 26px; line-height: 1.2; color: #ffffff;">Your training space is ready</h1>
             <p style="margin: 0; font-weight: 400; font-size: 15px; line-height: 1.5; color: rgba(255, 255, 255, 0.85);">
                 {{ $environment->name }} is set up and waiting for you.
             </p>
@@ -24,7 +24,7 @@
             </h2>
             <p style="margin: 0; font-size: 15px; line-height: 1.7; color: #717882;">
                 Congratulations! Your <strong style="color: {{ $branding['primary_color'] }};">{{ $branding['company_name'] }}</strong>
-                learning environment has been successfully created and is ready for use.
+                training space is ready to use.
             </p>
         </td>
     </tr>
@@ -38,7 +38,7 @@
                 <tr>
                     <td style="padding: 24px 28px;">
                         <h3 style="margin: 0 0 16px; font-weight: 700; font-size: 14px; color: {{ $branding['primary_color'] }}; text-transform: uppercase; letter-spacing: 0.08em;">
-                            🏫 Environment Details
+                            🏫 Training space details
                         </h3>
                         <table style="border-collapse: collapse; border-spacing: 0; width: 100%;" border="0" cellpadding="0" cellspacing="0">
                             <tr>
@@ -117,7 +117,7 @@
     <tr>
         <td style="padding: 16px 40px; text-align: center;">
             <a href="{{ $loginUrl }}" style="display: inline-block; text-decoration: none; font-weight: 700; font-size: 16px; line-height: 1; color: #1a1a1a; background-color: {{ $branding['secondary_color'] }}; border-radius: 9999px; padding: 16px 48px;">
-                Access Your Environment
+                Open your training space
             </a>
         </td>
     </tr>
@@ -132,7 +132,7 @@
                     <td style="padding: 20px 24px;">
                         <p style="margin: 0 0 8px; font-size: 14px; font-weight: 700; color: #0284c7;">⚡ Setup in Progress</p>
                         <p style="margin: 0; font-size: 13px; line-height: 1.6; color: #4a4a4a;">
-                            Your campus at <strong>{{ $environment->primary_domain }}</strong> is being configured automatically and will be available within a few minutes. SSL certificate will be provisioned for secure access.
+                            Your training space at <strong>{{ $environment->primary_domain }}</strong> is being configured automatically and will be available within a few minutes. SSL certificate will be provisioned for secure access.
                         </p>
                     </td>
                 </tr>

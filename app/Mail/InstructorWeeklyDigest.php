@@ -30,7 +30,7 @@ class InstructorWeeklyDigest extends Mailable implements ShouldQueue
 
         return new Envelope(
             from: new Address(config('mail.from.address'), $branding['company_name']),
-            subject: "📊 Your Weekly Campus Report — {$branding['company_name']}",
+            subject: "📊 Your weekly training space report — {$branding['company_name']}",
         );
     }
 

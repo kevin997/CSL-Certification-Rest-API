@@ -86,7 +86,7 @@ class EnvironmentResetPasswordMail extends Mailable implements ShouldQueue
                 'pendingDomainNotice' => TenantUrl::isLive($this->environment)
                     ? null
                     : sprintf(
-                        'Your academy is available at %s now. Once %s is live it will open there.',
+                        'Your training space is available at %s now. Once %s is live, you can access it there.',
                         TenantUrl::base($this->environment),
                         $this->environment->primary_domain,
                     ),

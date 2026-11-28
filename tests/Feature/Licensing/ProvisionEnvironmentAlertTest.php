@@ -2,12 +2,14 @@
 
 namespace Tests\Feature\Licensing;
 
+use App\Jobs\SendWhatsAppNotification;
 use App\Models\Environment;
 use App\Models\User;
 use App\Notifications\EnvironmentCreatedNotification;
 use App\Services\Licensing\LicenceService;
 use App\Services\TelegramService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Mail;
 use Mockery;
 use Tests\TestCase;
@@ -70,6 +72,26 @@ class ProvisionEnvironmentAlertTest extends TestCase
         $this->assertStringContainsString('New Environment Created', $captured);
         $this->assertStringContainsString($environment->primary_domain, $captured);
         $this->assertStringContainsString('Ma Classe De Chant', $captured);
+    }
+
+    public function test_the_owner_whatsapp_message_names_the_training_space_in_both_languages(): void
+    {
+        Mail::fake();
+        Bus::fake([SendWhatsAppNotification::class]);
+        $this->fakeTelegram()->shouldReceive('sendMessage')->andReturnTrue();
+
+        app(LicenceService::class)->provisionEnvironmentFromPayload($this->payload([
+            'environment_name' => 'River Academy',
+            'whatsapp_number' => '+16505550123',
+        ]));
+
+        Bus::assertDispatched(SendWhatsAppNotification::class, function (SendWhatsAppNotification $job): bool {
+            $this->assertStringContainsString('Votre espace de formation *River Academy* est prêt', $job->message);
+            $this->assertStringContainsString('Your training space *River Academy* is ready', $job->message);
+            $this->assertStringContainsString('/auth/reset-password?', $job->message);
+
+            return true;
+        });
     }
 
     /**

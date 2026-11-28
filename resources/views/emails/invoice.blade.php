@@ -10,7 +10,7 @@
 
 Hello,
 
-A new platform fee invoice has been generated for your environment.
+A new platform fee invoice has been generated for your training space.
 
 @component('mail::panel')
 **Invoice Number:** {{ $invoice->invoice_number ?? $invoice->id }}  
