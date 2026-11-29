@@ -45,13 +45,13 @@ Real-time payment status updates via webhooks.
 
 ```bash
 # TaraMoney Production Credentials
-TARAMONEY_API_KEY=lh7us1f2vfDyxmTgU0NIpcep
-TARAMONEY_BUSINESS_ID=GqLD0LhdCh
-TARAMONEY_WEBHOOK_SECRET=9Wb3EkeBpNJbzYXiE19P9YKY
+TARAMONEY_API_KEY=YOUR_TARA_PRODUCTION_API_KEY
+TARAMONEY_BUSINESS_ID=YOUR_TARA_BUSINESS_ID
+TARAMONEY_WEBHOOK_SECRET=YOUR_TARA_WEBHOOK_SECRET
 
 # TaraMoney Sandbox Credentials
-TARAMONEY_TEST_API_KEY=q9foJGFWYiHy6xXoa47eR7ka
-TARAMONEY_TEST_BUSINESS_ID=GqLD0LhdCh
+TARAMONEY_TEST_API_KEY=YOUR_TARA_SANDBOX_API_KEY
+TARAMONEY_TEST_BUSINESS_ID=YOUR_TARA_BUSINESS_ID
 TARAMONEY_TEST_MODE=true
 ```
 
@@ -140,7 +140,7 @@ https://your-domain.com/api/payments/transactions/webhook/taramoney/{environment
 **Webhook Payload Example** (Collections/Mobile Money):
 ```json
 {
-  "businessId": "GqLD0LhdCh",
+  "businessId": "YOUR_TARA_BUSINESS_ID",
   "paymentId": "2551754489",
   "amount": "100",
   "mobileOperator": "ORANGE_CAMEROON",
@@ -159,7 +159,7 @@ https://your-domain.com/api/payments/transactions/webhook/taramoney/{environment
 **Webhook Payload Example** (Card Payments):
 ```json
 {
-  "businessId": "GqLD0LhdCh",
+  "businessId": "YOUR_TARA_BUSINESS_ID",
   "status": "SUCCESS",
   "paymentId": "2551754489",
   "collectionId": "27731",
@@ -175,8 +175,8 @@ https://your-domain.com/api/payments/transactions/webhook/taramoney/{environment
 **Request**:
 ```json
 {
-  "apiKey": "lh7us1f2vfDyxmTgU0NIpcep",
-  "businessId": "GqLD0LhdCh",
+  "apiKey": "YOUR_TARA_PRODUCTION_API_KEY",
+  "businessId": "YOUR_TARA_BUSINESS_ID",
   "productId": "product-456",
   "productName": "Product name",
   "productPrice": 100,
@@ -204,8 +204,8 @@ https://your-domain.com/api/payments/transactions/webhook/taramoney/{environment
 **Request**:
 ```json
 {
-  "apiKey": "lh7us1f2vfDyxmTgU0NIpcep",
-  "businessId": "GqLD0LhdCh",
+  "apiKey": "YOUR_TARA_PRODUCTION_API_KEY",
+  "businessId": "YOUR_TARA_BUSINESS_ID",
   "productId": "product-456",
   "productName": "Product name",
   "productPrice": 100,
@@ -278,8 +278,8 @@ Use tools like [Webhook.site](https://webhook.site) to test webhook delivery:
 curl -X POST https://www.dklo.co/api/tara/order \
   -H "Content-Type: application/json" \
   -d '{
-  "apiKey": "q9foJGFWYiHy6xXoa47eR7ka",
-  "businessId": "GqLD0LhdCh",
+  "apiKey": "YOUR_TARA_SANDBOX_API_KEY",
+  "businessId": "YOUR_TARA_BUSINESS_ID",
   "productId": "test-product",
   "productName": "Test Product",
   "productPrice": 100,
