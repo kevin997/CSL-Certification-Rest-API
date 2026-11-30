@@ -33,6 +33,8 @@ class SendWhatsAppNotification implements ShouldQueue
 
     public ?string $reminderRecipient = null;
 
+    public bool $verifyRecipient = false;
+
     public function __construct(
         public string $phoneNumber,
         public string $message,
@@ -40,11 +42,13 @@ class SendWhatsAppNotification implements ShouldQueue
         bool $paymentReminder = false,
         ?int $completedPaymentOrderId = null,
         ?string $reminderRecipient = null,
+        bool $verifyRecipient = false,
     ) {
         $this->pendingOrderId = $pendingOrderId;
         $this->paymentReminder = $paymentReminder;
         $this->completedPaymentOrderId = $completedPaymentOrderId;
         $this->reminderRecipient = $reminderRecipient;
+        $this->verifyRecipient = $verifyRecipient;
     }
 
     public function backoff(): array
@@ -80,6 +84,14 @@ class SendWhatsAppNotification implements ShouldQueue
 
         if ($this->completedPaymentOrderId !== null) {
             $this->sendPaymentConfirmation($wachap);
+
+            return;
+        }
+
+        if ($this->verifyRecipient) {
+            if ($wachap->sendVerifiedAccountSetup($this->phoneNumber, $this->message) === null) {
+                Log::notice('Account setup WhatsApp skipped: recipient could not be verified.');
+            }
 
             return;
         }

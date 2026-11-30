@@ -15,6 +15,7 @@ class WhatsAppJobSerializationTest extends TestCase
 
         $this->assertNull($job->pendingOrderId);
         $this->assertFalse($job->paymentReminder);
+        $this->assertFalse($job->verifyRecipient);
         $this->assertSame([10], $job->backoff());
     }
 }
