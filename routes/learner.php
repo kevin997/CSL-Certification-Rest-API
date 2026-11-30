@@ -45,6 +45,8 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->pr
 
     // Activity completion routes
     Route::post('/activity-completions', [EnrollmentController::class, 'updateActivityCompletion']);
+    Route::post('/activity-completions/replay-reading', [EnrollmentController::class, 'replayReadingCompletion'])
+        ->middleware('throttle:60,1');
     Route::get('/enrollments/{enrollmentId}/activity-completions', [EnrollmentController::class, 'getActivityCompletions']);
     Route::get('enrollments/{enrollmentId}/activity-completions/{activityId}', [EnrollmentController::class, 'getActivityCompletion']);
     Route::post('enrollments/{enrollmentId}/activity-completions/{activityId}/reset', [EnrollmentController::class, 'resetActivityCompletion']);
