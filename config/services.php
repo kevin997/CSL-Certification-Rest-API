@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'study_room_replay' => [
+        'environment_ids' => env('STUDY_ROOM_REPLAY_ENVIRONMENT_IDS', ''),
+    ],
+
 
     /*
     |--------------------------------------------------------------------------

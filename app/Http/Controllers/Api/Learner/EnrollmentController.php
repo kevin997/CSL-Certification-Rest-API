@@ -9,6 +9,7 @@ use App\Models\Activity;
 use App\Models\VideoContent;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 class EnrollmentController extends Controller
 {
@@ -147,6 +148,85 @@ class EnrollmentController extends Controller
     }
     
     /**
+     * Replay a completion from an enrolled learner's Study Room outbox.
+     * Only ordinary reading activities are allowed; no grades or answers come from the client.
+     */
+    public function replayReadingCompletion(Request $request)
+    {
+        $input = $request->validate([
+            'enrollment_id' => 'required|integer|min:1',
+            'activity_id' => 'required|integer|min:1',
+            'event_id' => 'required|uuid',
+        ]);
+        $environmentId = (int) session('current_environment_id');
+        $enabledEnvironments = array_map('trim', explode(',', (string) config('services.study_room_replay.environment_ids', '')));
+        abort_unless($environmentId === 15 && in_array('15', $enabledEnvironments, true), 404);
+
+        return DB::transaction(function () use ($request, $input, $environmentId) {
+            // Serialize retries and concurrent tabs for one enrollment, and recheck access on every replay.
+            $enrollment = Enrollment::whereKey($input['enrollment_id'])
+                ->where('user_id', $request->user()->id)
+                ->where('environment_id', $environmentId)
+                ->lockForUpdate()
+                ->firstOrFail();
+            abort_unless(!$enrollment->is_provisional && in_array(Enrollment::normalizeStatus($enrollment->status), [
+                Enrollment::STATUS_ENROLLED, Enrollment::STATUS_IN_PROGRESS, Enrollment::STATUS_COMPLETED,
+            ], true), 403);
+            $course = $enrollment->course;
+            abort_unless($course && (int) $course->environment_id === $environmentId && $course->template_id, 404);
+
+            $activity = Activity::whereKey($input['activity_id'])
+                ->whereHas('block', fn ($query) => $query->where('template_id', $course->template_id))
+                ->firstOrFail();
+            $isText = $activity->type->value === 'text' && $activity->textContent()->exists();
+            $isLesson = $activity->type->value === 'lesson'
+                && $activity->lessonContent()->whereDoesntHave('questions')->exists();
+            abort_unless($isText || $isLesson, 422, 'Only ordinary reading activities can be synced offline.');
+
+            $receipt = [
+                'enrollment_id' => $enrollment->id,
+                'activity_id' => $activity->id,
+                'event_id' => strtolower($input['event_id']),
+            ];
+            // InnoDB repeatable-read can already have a snapshot before the
+            // enrollment lock (for example from tenant resolution). Read the
+            // current receipt and completion under the same lock, not that snapshot.
+            $alreadyHandled = DB::table('study_room_completion_receipts')->where($receipt)
+                ->lockForUpdate()->first(['event_id']) !== null;
+            $completion = ActivityCompletion::withTrashed()->where('enrollment_id', $enrollment->id)
+                ->where('activity_id', $activity->id)->lockForUpdate()->first();
+
+            if ($completion?->trashed() || ($alreadyHandled && $completion?->status !== 'completed')) {
+                // An intentional reset after the first ack wins over a delayed duplicate.
+                abort(409, 'This completion was already handled and was later changed.');
+            }
+
+            if (!$alreadyHandled) {
+                if ($completion?->status !== 'completed') {
+                    $completion ??= new ActivityCompletion([
+                        'enrollment_id' => $enrollment->id,
+                        'activity_id' => $activity->id,
+                    ]);
+                    $completion->fill([
+                        'status' => 'completed',
+                        'progress_percentage' => 100,
+                        'completed_at' => now(),
+                        'score' => $completion->score ?? 100,
+                    ])->save();
+                    $this->updateEnrollmentProgress($enrollment, currentRead: true);
+                }
+                DB::table('study_room_completion_receipts')->insert($receipt + ['created_at' => now()]);
+            }
+
+            return response()->json([
+                'status' => 'success',
+                'event_id' => $receipt['event_id'],
+                'data' => $completion,
+            ]);
+        }, 3);
+    }
+
+    /**
      * Get activity completions for a specific enrollment
      * 
      * @param Request $request
@@ -277,7 +357,7 @@ class EnrollmentController extends Controller
      * @param Enrollment $enrollment
      * @return void
      */
-    private function updateEnrollmentProgress(Enrollment $enrollment)
+    private function updateEnrollmentProgress(Enrollment $enrollment, bool $currentRead = false)
     {
         // Get all activities in the course
         $course = $enrollment->course;
@@ -295,8 +375,11 @@ class EnrollmentController extends Controller
         }
         
         // Get completed activities
-        $completedCount = ActivityCompletion::where('enrollment_id', $enrollment->id)
-            ->get()
+        $completions = ActivityCompletion::where('enrollment_id', $enrollment->id);
+        if ($currentRead) {
+            $completions->lockForUpdate();
+        }
+        $completedCount = $completions->get()
             ->sum(function (ActivityCompletion $completion) {
                 if ($completion->status === 'completed') {
                     return 1;
