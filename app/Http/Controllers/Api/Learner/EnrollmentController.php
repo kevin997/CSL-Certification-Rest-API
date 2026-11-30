@@ -7,6 +7,8 @@ use App\Models\Enrollment;
 use App\Models\ActivityCompletion;
 use App\Models\Activity;
 use App\Models\VideoContent;
+use App\Support\Tenancy\EnvironmentContext;
+use App\Support\Tenancy\EnvironmentResolver;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -158,9 +160,13 @@ class EnrollmentController extends Controller
             'activity_id' => 'required|integer|min:1',
             'event_id' => 'required|uuid',
         ]);
-        $environmentId = (int) session('current_environment_id');
-        $enabledEnvironments = array_map('trim', explode(',', (string) config('services.study_room_replay.environment_ids', '')));
-        abort_unless($environmentId === 15 && in_array('15', $enabledEnvironments, true), 404);
+        // The current request must have resolved a tenant. A stale session or
+        // an environment_id in the payload is not an authorization boundary.
+        $context = $request->attributes->get(EnvironmentResolver::REQUEST_ATTRIBUTE);
+        $environmentId = $context instanceof EnvironmentContext ? (int) $context->environment?->id : 0;
+        abort_unless($environmentId > 0, 404);
+        // A rollout pause is temporary; older open tabs must keep their queued work.
+        abort_unless(config('services.study_room_replay.enabled') === true, 503);
 
         return DB::transaction(function () use ($request, $input, $environmentId) {
             // Serialize retries and concurrent tabs for one enrollment, and recheck access on every replay.

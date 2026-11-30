@@ -38,7 +38,6 @@ class StudyRoomReadingReplayTest extends TestCase
                 'role' => UserRole::LEARNER->value, 'is_account_setup' => true,
             ]);
         }
-        config(['services.study_room_replay.environment_ids' => (string) $academy->id]);
 
         $template = Template::withoutGlobalScopes()->create([
             'title' => 'Replay fixture', 'description' => 'Synthetic learning content',
@@ -90,54 +89,87 @@ class StudyRoomReadingReplayTest extends TestCase
         $this->postJson($url, $payload)->assertConflict();
         $this->assertNull($first->fresh()->completed_at);
 
-        config(['services.study_room_replay.environment_ids' => '']);
-        $this->postJson($url, $payload)->assertNotFound();
+        config(['services.study_room_replay.enabled' => false]);
+        $this->postJson($url, $payload)->assertServiceUnavailable();
+        $this->assertDatabaseCount('study_room_completion_receipts', 1);
     }
-    public function test_a_different_space_cannot_enable_the_bootcamps_pilot(): void
+    public function test_new_spaces_inherit_replay_without_allowing_cross_space_writes(): void
     {
-        config(['devices.enforced' => false, 'services.study_room_replay.environment_ids' => '15,37']);
+        config(['devices.enforced' => false]);
         $learner = User::factory()->create(['role' => UserRole::LEARNER->value]);
-        $domain = 'other-reliability-fixture.test';
-        $space = Environment::factory()->create([
-            'id' => 37, 'primary_domain' => $domain, 'domain_verified_at' => now(),
-        ]);
+        $spaces = [
+            $this->readingFixture($learner, 'established-replay.test', 37),
+            $this->readingFixture($learner, 'new-replay.test', null),
+        ];
+        [$first, $new] = $spaces;
+        $newPayload = [
+            'enrollment_id' => $new['enrollment']->id,
+            'activity_id' => $new['activity']->id,
+            'event_id' => (string) Str::uuid(),
+        ];
+        $url = '/api/learner/activity-completions/replay-reading';
+        $this->actingAs($learner, 'sanctum');
+        $this->withHeaders(['Host' => $first['host'], 'X-Frontend-Domain' => $first['host']])
+            ->postJson($url, $newPayload)->assertNotFound();
+        $this->withHeaders(['Host' => $new['host'], 'X-Frontend-Domain' => $new['host']])
+            ->postJson($url, array_replace($newPayload, ['activity_id' => $first['activity']->id]))->assertNotFound();
+        // The endpoint must fail closed even when the shared tenancy middleware
+        // is in observation mode and the session has a previous training space.
+        config(['tenancy.environment_guard' => 'log']);
+        $this->withSession(['current_environment_id' => $new['enrollment']->environment_id])
+            ->withHeaders(['Host' => 'unknown-replay.test', 'X-Frontend-Domain' => 'unknown-replay.test'])
+            ->postJson($url, $newPayload)->assertNotFound();
+        $this->assertDatabaseCount('study_room_completion_receipts', 0);
+        $this->assertDatabaseCount('activity_completions', 0);
+
+        foreach ($spaces as $fixture) {
+            $this->withHeaders(['Host' => $fixture['host'], 'X-Frontend-Domain' => $fixture['host']])
+                ->postJson($url, [
+                    'enrollment_id' => $fixture['enrollment']->id,
+                    'activity_id' => $fixture['activity']->id,
+                    'event_id' => (string) Str::uuid(),
+                ])->assertOk()->assertJsonPath('data.status', 'completed');
+        }
+        $this->assertDatabaseCount('study_room_completion_receipts', 2);
+        $this->assertDatabaseCount('activity_completions', 2);
+    }
+
+    private function readingFixture(User $learner, string $host, ?int $id): array
+    {
+        $teacher = User::factory()->create(['role' => UserRole::INDIVIDUAL_TEACHER->value]);
+        $space = Environment::factory()->create(array_filter([
+            'id' => $id, 'owner_id' => $teacher->id, 'primary_domain' => $host, 'domain_verified_at' => now(),
+        ]));
         EnvironmentUser::create([
             'environment_id' => $space->id, 'user_id' => $learner->id,
             'role' => UserRole::LEARNER->value, 'is_account_setup' => true,
         ]);
-
-        // Give this learner a real record in the other space: a test with a
-        // nonexistent enrollment would pass even if the pilot gate were removed.
         $template = Template::withoutGlobalScopes()->create([
-            'title' => 'Other fixture', 'status' => 'draft', 'is_public' => false,
-            'created_by' => $learner->id, 'environment_id' => $space->id,
+            'title' => 'Reading fixture', 'status' => 'draft', 'is_public' => false,
+            'created_by' => $teacher->id, 'environment_id' => $space->id,
         ]);
         $block = Block::withoutGlobalScopes()->create([
             'title' => 'Block', 'template_id' => $template->id, 'order' => 1,
-            'status' => 'active', 'created_by' => $learner->id,
+            'status' => 'active', 'created_by' => $teacher->id,
         ]);
         $course = Course::withoutGlobalScopes()->create([
-            'title' => 'Other course', 'slug' => 'other-course', 'description' => 'Synthetic',
-            'status' => 'published', 'created_by' => $learner->id,
+            'title' => 'Reading course', 'slug' => 'reading-course-'.$space->id, 'description' => 'Synthetic',
+            'status' => 'published', 'created_by' => $teacher->id,
             'environment_id' => $space->id, 'template_id' => $template->id,
         ]);
         $enrollment = Enrollment::withoutGlobalScopes()->create([
             'course_id' => $course->id, 'user_id' => $learner->id,
             'environment_id' => $space->id, 'status' => Enrollment::STATUS_ENROLLED, 'enrolled_at' => now(),
         ]);
-        $quiz = Activity::withoutGlobalScopes()->create([
-            'title' => 'Quiz', 'type' => 'quiz', 'block_id' => $block->id,
-            'order' => 1, 'status' => 'active', 'created_by' => $learner->id,
+        $activity = Activity::withoutGlobalScopes()->create([
+            'title' => 'Reading', 'type' => 'text', 'block_id' => $block->id,
+            'order' => 1, 'status' => 'active', 'created_by' => $teacher->id,
+        ]);
+        TextContent::create([
+            'activity_id' => $activity->id, 'title' => 'Reading', 'content' => 'Synthetic',
+            'format' => 'markdown', 'created_by' => $teacher->id,
         ]);
 
-        $this->withHeaders(['Host' => $domain, 'X-Frontend-Domain' => $domain])
-            ->actingAs($learner, 'sanctum')
-            ->postJson('/api/learner/activity-completions/replay-reading', [
-                'enrollment_id' => $enrollment->id, 'activity_id' => $quiz->id, 'event_id' => (string) Str::uuid(),
-            ])
-            ->assertNotFound();
-        $this->assertDatabaseCount('study_room_completion_receipts', 0);
-        $this->assertDatabaseCount('activity_completions', 0);
+        return compact('host', 'enrollment', 'activity');
     }
-
 }

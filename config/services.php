@@ -2,9 +2,8 @@
 
 return [
     'study_room_replay' => [
-        'environment_ids' => env('STUDY_ROOM_REPLAY_ENVIRONMENT_IDS', ''),
+        'enabled' => env('STUDY_ROOM_REPLAY_ENABLED', true),
     ],
-
 
     /*
     |--------------------------------------------------------------------------
