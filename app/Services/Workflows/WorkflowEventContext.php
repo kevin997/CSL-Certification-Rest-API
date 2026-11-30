@@ -23,6 +23,7 @@ class WorkflowEventContext
 
         $scope = fn (string $model) => $model::withoutGlobalScope(EnvironmentScope::class)->where('environment_id', $environmentId);
         $consent = null;
+        $order = $transaction = null;
         $ids = [];
         if ($trigger === 'form_submitted') {
             $submission = $scope(SalesFormSubmission::class)->find($subjectId);
@@ -89,6 +90,7 @@ class WorkflowEventContext
         return [
             'environment' => $environment, 'time' => $time, 'event_key' => $event, 'event' => $trigger, 'filter_ids' => $ids,
             'subject_id' => $userId ? (int) $userId : null, 'consent' => $consent,
+            'order' => $order, 'transaction' => $transaction,
             'academy' => (string) $environment->name, 'reference' => (string) $reference,
             'name' => (string) ($consent?->name ?? ($userId ? User::find($userId)?->name : '') ?? ''),
         ];

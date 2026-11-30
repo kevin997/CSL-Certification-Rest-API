@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\AcademyWorkflow;
 use App\Models\Environment;
 use App\Services\WhatsApp\AcademyWhatsApp;
+use App\Services\Workflows\PaidGoogleDriveAccess;
 use App\Services\Workflows\WorkflowDefinition;
 use App\Support\Tenancy\EnvironmentContext;
 use App\Support\Tenancy\EnvironmentResolver;
@@ -26,8 +27,9 @@ class AcademyWorkflowController extends Controller
             'data' => AcademyWorkflow::where('environment_id', $academy->id)->latest('id')->get()->map->payload(),
             'can_edit' => WorkflowDefinition::canRun($academy),
             'options' => $this->definitions->resources($academy->id),
+            'paid_drive_product_id' => PaidGoogleDriveAccess::productFor($academy->id),
             'channels' => collect(WorkflowDefinition::CHANNELS)->mapWithKeys(fn ($channel) => [
-                $channel => WorkflowDefinition::channelAvailable($channel, $this->whatsapp),
+                $channel => WorkflowDefinition::channelAvailable($channel, $this->whatsapp, $academy->id),
             ]),
         ]);
     }
@@ -64,12 +66,27 @@ class AcademyWorkflowController extends Controller
     {
         $academy = $this->academy($request, true);
 
-        return $this->change($academy, $workflow, function (AcademyWorkflow $row) use ($request, $academy): array {
+        $candidate = AcademyWorkflow::where('environment_id', $academy->id)->findOrFail($workflow);
+        $definition = $this->definitions->normalize($candidate->draft, $academy->id);
+        $driveEnabled = in_array(PaidGoogleDriveAccess::CHANNEL, array_column($definition['actions'], 'channel'), true);
+        if ($driveEnabled) {
+            try {
+                $ready = app(PaidGoogleDriveAccess::class)->canShare();
+            } catch (\Throwable) {
+                $ready = false;
+            }
+            if (! $ready) {
+                throw ValidationException::withMessages(['actions' => 'Google Drive cannot share the configured document. Check the service account access.']);
+            }
+        }
+
+        return $this->change($academy, $workflow, function (AcademyWorkflow $row) use ($request, $academy, $candidate): array {
+            abort_if($row->draft_version !== $candidate->draft_version, 409, 'The draft changed during publication.');
             $this->checkVersion($request, $row);
             $definition = $this->definitions->normalize($row->draft, $academy->id);
             $this->definitions->requirePublishable($definition);
             foreach ($definition['actions'] as $action) {
-                if (! WorkflowDefinition::channelAvailable($action['channel'], $this->whatsapp)) {
+                if (! WorkflowDefinition::channelAvailable($action['channel'], $this->whatsapp, $academy->id)) {
                     throw ValidationException::withMessages(['actions' => 'An action uses an unavailable channel.']);
                 }
             }
@@ -125,7 +142,7 @@ class AcademyWorkflowController extends Controller
                 'title' => WorkflowDefinition::render($action['title'], $context),
                 'message' => WorkflowDefinition::render($action['message'], $context),
                 'outcome' => ! $matched ? 'condition_not_met' : (
-                    WorkflowDefinition::channelAvailable($action['channel'], $this->whatsapp) ? 'preview_only' : 'channel_unavailable'
+                    WorkflowDefinition::channelAvailable($action['channel'], $this->whatsapp, $academy->id) ? 'preview_only' : 'channel_unavailable'
                 ),
             ], $definition['actions']),
         ]]);

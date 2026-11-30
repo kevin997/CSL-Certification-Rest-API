@@ -215,6 +215,16 @@ return [
         'timeout' => (int) env('CERTIFICATE_SERVICE_TIMEOUT', 30),
     ],
 
+    // Restricted paid document. Use a dedicated identity with access to this file only.
+    'paid_google_drive' => [
+        'environment_id' => env('PAID_GOOGLE_DRIVE_ENVIRONMENT_ID'),
+        'product_id' => env('PAID_GOOGLE_DRIVE_PRODUCT_ID'),
+        'sales_form_id' => env('PAID_GOOGLE_DRIVE_FORM_ID'),
+        'price_xaf' => env('PAID_GOOGLE_DRIVE_PRICE_XAF'),
+        'file_id' => env('PAID_GOOGLE_DRIVE_FILE_ID'),
+        'credentials_base64' => env('PAID_GOOGLE_DRIVE_CREDENTIALS_BASE64'),
+    ],
+
     // Certificate microservice. The endpoint and credentials live on the
     // ThirdPartyService row ('certificate_generation'), not here; this is only
     // the QR destination, which is a deployment decision rather than a tenant one.
