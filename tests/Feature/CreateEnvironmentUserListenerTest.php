@@ -41,6 +41,7 @@ class CreateEnvironmentUserListenerTest extends TestCase
 
         Queue::assertPushed(SendWhatsAppNotification::class, function (SendWhatsAppNotification $job) {
             return $job->phoneNumber === '243802320827'
+                && $job->verifyRecipient
                 && str_contains($job->message, 'Définissez votre mot de passe')
                 && str_contains($job->message, '/p/');
         });

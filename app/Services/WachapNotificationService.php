@@ -87,15 +87,33 @@ class WachapNotificationService
     }
 
     /**
-     * Resolve the recipient through WAHA instead of assuming every phone has a
-     * routable @c.us identifier. An unverified contact is never a fallback send.
+     * Setup links must go to a gateway-resolved direct chat, never a guessed
+     * phone-based chat ID or an unverified fallback provider.
      */
+    public function sendVerifiedAccountSetup(string $phoneNumber, string $message): ?Response
+    {
+        if (! self::wahaConfigured() || ! preg_match('/^[1-9][0-9]{6,14}$/D', $phoneNumber)) {
+            return null;
+        }
+
+        if (! self::wahaConnected()) {
+            throw new \RuntimeException('WhatsApp account setup gateway is unavailable.');
+        }
+
+        return $this->sendToVerifiedWahaRecipient($phoneNumber, $message, static fn (): bool => true);
+    }
+
     public function sendVerifiedPaymentReminder(string $phoneNumber, string $message, callable $stillEligible): ?Response
     {
         if (! self::wahaConnected()) {
             throw new \RuntimeException('WhatsApp reminder gateway is unavailable.');
         }
 
+        return $this->sendToVerifiedWahaRecipient($phoneNumber, $message, $stillEligible);
+    }
+
+    private function sendToVerifiedWahaRecipient(string $phoneNumber, string $message, callable $stillEligible): ?Response
+    {
         $response = Http::withHeader('X-Api-Key', (string) config('services.waha.api_key'))
             ->acceptJson()->connectTimeout(5)->timeout(10)
             ->get(rtrim((string) config('services.waha.base_url'), '/').'/api/contacts/check-exists', [

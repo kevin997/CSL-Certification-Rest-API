@@ -144,6 +144,6 @@ class CreateEnvironmentUserListener implements ShouldQueue
 
         $message = "Bonjour {$user->name}, votre compte est créé. Définissez votre mot de passe pour accéder à vos cours : {$url}";
 
-        SendWhatsAppNotification::dispatch($phone, $message, null)->afterCommit();
+        SendWhatsAppNotification::dispatch($phone, $message, verifyRecipient: true)->afterCommit();
     }
 }
