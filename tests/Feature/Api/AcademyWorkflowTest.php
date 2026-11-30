@@ -7,6 +7,8 @@ use App\Models\Environment;
 use App\Models\MarketingAutomation;
 use App\Models\MarketingConsent;
 use App\Models\Order;
+use App\Models\OrderItem;
+use App\Models\Product;
 use App\Models\SalesForm;
 use App\Models\SalesFormSubmission;
 use App\Models\Transaction;
@@ -225,6 +227,87 @@ class AcademyWorkflowTest extends TestCase
         $this->assertDatabaseCount('user_notifications', 0);
         $runner->run('form_submitted', $academy->id, $submission->id, $boundary + 1);
         $this->assertDatabaseCount('user_notifications', 1);
+    }
+
+    public function test_restricted_drive_preset_only_grants_named_buyer_once_after_verified_payment(): void
+    {
+        Http::preventStrayRequests();
+        $owner = User::factory()->create();
+        $academy = Environment::factory()->create(['owner_id' => $owner->id, 'primary_domain' => 'workflow.example']);
+        $form = $this->form($academy, $owner);
+        $product = Product::withoutGlobalScopes()->create([
+            'environment_id' => $academy->id, 'created_by' => $owner->id, 'name' => 'Mentoring',
+            'slug' => 'mentoring', 'price' => 2500, 'currency' => 'XAF', 'status' => 'active',
+        ]);
+        $key = openssl_pkey_new(['private_key_bits' => 2048]);
+        openssl_pkey_export($key, $pem);
+        config(['services.paid_google_drive' => [
+            'environment_id' => $academy->id, 'product_id' => $product->id, 'sales_form_id' => $form->id,
+            'price_xaf' => 2500, 'file_id' => 'TEST_restricted_file_id',
+            'credentials_base64' => base64_encode(json_encode([
+                'type' => 'service_account', 'client_email' => 'fixture-service@example.test', 'private_key' => $pem,
+            ])),
+        ]]);
+        $shareable = false;
+        Http::fake([
+            'https://oauth2.googleapis.com/token' => Http::response(['access_token' => 'fake-token']),
+            'https://www.googleapis.com/drive/v3/files/TEST_restricted_file_id?*' => function () use (&$shareable) {
+                return Http::response(['trashed' => false, 'mimeType' => 'application/vnd.google-apps.document',
+                    'capabilities' => ['canShare' => $shareable]]);
+            },
+            'https://www.googleapis.com/drive/v3/files/TEST_restricted_file_id/permissions?*' => Http::response([
+                'id' => 'fake-permission', 'type' => 'user', 'role' => 'reader',
+            ]),
+        ]);
+        Sanctum::actingAs($owner);
+        $this->withHeader('X-Frontend-Domain', 'workflow.example');
+        $definition = [
+            'name' => 'Mentoring delivery', 'trigger' => 'payment_confirmed', 'filter_id' => $product->id,
+            'actions' => [['channel' => 'google_drive', 'recipient' => 'subject', 'title' => '', 'message' => '']],
+        ];
+        $this->getJson('/api/academy-workflows')->assertOk()
+            ->assertJsonPath('paid_drive_product_id', $product->id)->assertJsonPath('channels.google_drive', true);
+        $this->postJson('/api/academy-workflows', array_replace($definition, ['trigger' => 'order_placed']))
+            ->assertUnprocessable();
+        $this->postJson('/api/academy-workflows/simulate', $definition)->assertOk()
+            ->assertJsonPath('data.actions.0.outcome', 'preview_only');
+        Http::assertNothingSent();
+        $workflow = $this->postJson('/api/academy-workflows', $definition)->assertCreated()->json('data.id');
+        $this->postJson("/api/academy-workflows/{$workflow}/publish")->assertUnprocessable();
+        $shareable = true;
+        $this->postJson("/api/academy-workflows/{$workflow}/publish")->assertOk()->assertJsonPath('data.status', 'active');
+        $this->travel(1)->minute();
+        $submission = $this->submission($academy, $form);
+        $order = Order::withoutGlobalScopes()->create([
+            'environment_id' => $academy->id, 'user_id' => $submission->user_id, 'order_number' => 'ORD-MENTORING',
+            'sales_form_submission_id' => $submission->id, 'billing_email' => $submission->email,
+            'total_amount' => 2500, 'currency' => 'XAF', 'status' => Order::STATUS_PENDING, 'type' => Order::TYPE_SALES_FORM,
+        ]);
+        OrderItem::create([
+            'order_id' => $order->id, 'product_id' => $product->id, 'quantity' => 1,
+            'price' => 2500, 'discount' => 0, 'total' => 2500, 'is_subscription' => false,
+        ]);
+        $runner = app(WorkflowRunner::class);
+        $runner->run('payment_confirmed', $academy->id, $order->id);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/permissions?'));
+        $order->update(['status' => Order::STATUS_COMPLETED]);
+        $transaction = Transaction::withoutGlobalScopes()->create([
+            'environment_id' => $academy->id, 'order_id' => $order->id, 'customer_id' => $submission->user_id,
+            'transaction_id' => 'mentoring-transaction', 'amount' => 2500, 'total_amount' => 2500, 'currency' => 'XAF',
+            'status' => Transaction::STATUS_COMPLETED, 'purpose' => Transaction::PURPOSE_COURSE_SALE,
+            'paid_at' => now(), 'gateway_transaction_id' => 'test-gateway-reference',
+        ]);
+        $runner->run('payment_confirmed', $academy->id, $order->id);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/permissions?'));
+        $transaction->update(['verified_at' => now()]);
+        $runner->run('payment_confirmed', $academy->id, $order->id);
+        $runner->run('payment_confirmed', $academy->id, $order->id);
+        $grants = Http::recorded(fn ($request) => str_contains($request->url(), '/permissions?'));
+        $this->assertCount(1, $grants);
+        $request = $grants->first()[0];
+        $this->assertSame(['type' => 'user', 'role' => 'reader', 'emailAddress' => $submission->email], $request->data());
+        $this->assertStringContainsString('sendNotificationEmail=true', $request->url());
+        $this->assertDatabaseHas('academy_workflow_runs', ['channel' => 'google_drive', 'state' => 'accepted']);
     }
 
     private function active(Environment $academy, array $definition): AcademyWorkflow

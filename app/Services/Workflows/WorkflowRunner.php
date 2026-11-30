@@ -121,6 +121,13 @@ class WorkflowRunner
 
                     return;
                 }
+            } elseif ($channel === PaidGoogleDriveAccess::CHANNEL) {
+                $mayHaveSent = true;
+                if (! app(PaidGoogleDriveAccess::class)->grant($coordinates, $stillEligible)) {
+                    $finish('skipped', 'eligibility_changed');
+
+                    return;
+                }
             } elseif ($channel === 'whatsapp') {
                 $sender = $this->academyWhatsapp->senderFor($event['environment']);
                 $mayHaveSent = true;
@@ -170,6 +177,11 @@ class WorkflowRunner
             }
 
             return [null, $recipient, null, $event];
+        }
+        if ($channel === PaidGoogleDriveAccess::CHANNEL) {
+            $address = $owner ? null : app(PaidGoogleDriveAccess::class)->address($event, $workflow->environment_id);
+
+            return $address ? [null, $recipient, $address, $event] : $skip('restricted_order_ineligible');
         }
         if (! WorkflowDefinition::channelAvailable($channel, $this->academyWhatsapp)) {
             return $skip('channel_unavailable');

@@ -24,7 +24,7 @@ class WorkflowDefinition
         'certificate_issued' => Course::class,
     ];
 
-    public const CHANNELS = ['in_app', 'email', 'whatsapp'];
+    public const CHANNELS = ['in_app', 'email', 'whatsapp', PaidGoogleDriveAccess::CHANNEL];
 
     public static function canRun(Environment $environment): bool
     {
@@ -68,7 +68,7 @@ class WorkflowDefinition
             'definition.name' => ['required', 'string', 'max:120'],
             'definition.trigger' => ['required', Rule::in(array_keys(self::TRIGGERS))],
             'definition.filter_id' => ['nullable', 'integer', 'min:1'],
-            'definition.actions' => ['present', 'array', 'max:3', 'list'],
+            'definition.actions' => ['present', 'array', 'max:4', 'list'],
             'definition.actions.*' => ['required', 'array:channel,recipient,title,message'],
             'definition.actions.*.channel' => ['required', 'distinct', Rule::in(self::CHANNELS)],
             'definition.actions.*.recipient' => ['required', Rule::in(['owner', 'subject'])],
@@ -82,6 +82,19 @@ class WorkflowDefinition
         if ($filter !== null && ! $this->filterExists($data['trigger'], $filter, $environmentId)) {
             throw ValidationException::withMessages(['filter_id' => 'The selected resource is not available in this academy.']);
         }
+
+        foreach ($data['actions'] as &$action) {
+            if ($action['channel'] !== PaidGoogleDriveAccess::CHANNEL) {
+                continue;
+            }
+            if ($data['trigger'] !== 'payment_confirmed' || $action['recipient'] !== 'subject'
+                || ! $filter || $filter !== PaidGoogleDriveAccess::productFor($environmentId)) {
+                throw ValidationException::withMessages(['actions' => 'Restricted Drive access requires the configured product and verified buyer payment.']);
+            }
+            $action['title'] = PaidGoogleDriveAccess::TITLE;
+            $action['message'] = PaidGoogleDriveAccess::MESSAGE;
+        }
+        unset($action);
 
         return [
             'name' => $data['name'],
@@ -113,10 +126,11 @@ class WorkflowDefinition
         }
     }
 
-    public static function channelAvailable(string $channel, AcademyWhatsApp $whatsapp): bool
+    public static function channelAvailable(string $channel, AcademyWhatsApp $whatsapp, int $environmentId = 0): bool
     {
         return match ($channel) {
             'in_app' => true,
+            PaidGoogleDriveAccess::CHANNEL => PaidGoogleDriveAccess::productFor($environmentId) !== null,
             'email' => (bool) config('marketing.email_enabled'),
             'whatsapp' => $whatsapp->available() || WachapNotificationService::wahaConfigured(),
             default => false,
