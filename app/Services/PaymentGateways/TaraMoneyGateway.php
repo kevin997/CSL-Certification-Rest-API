@@ -126,17 +126,9 @@ class TaraMoneyGateway implements PaymentGatewayInterface
                 'gateway_code' => $this->settings->code ?? null,
             ]);
 
-            // Convert amount to XAF since TaraMoney primarily works with XAF currency
-            $amountInXAF = $transaction->convertToXAF();
-
-            // If conversion failed, log error and use original amount
+            $amountInXAF = $this->prepareChargeAmount($transaction);
             if ($amountInXAF === null) {
-                Log::warning('[TaraMoneyGateway] Currency conversion to XAF failed. Using original amount.', [
-                    'transaction_id' => $transaction->transaction_id,
-                    'original_currency' => $transaction->currency,
-                    'original_amount' => $transaction->total_amount,
-                ]);
-                $amountInXAF = $transaction->total_amount;
+                return ['success' => false, 'message' => 'An XAF checkout amount could not be confirmed. Try again shortly.'];
             }
 
             // Log the conversion details
@@ -198,7 +190,7 @@ class TaraMoneyGateway implements PaymentGatewayInterface
                 'businessId' => $this->businessId,
                 'productId' => $transaction->transaction_id,
                 'productName' => $productName,
-                'productPrice' => (int) $amountInXAF,
+                'productPrice' => $amountInXAF,
                 'productDescription' => $productDescription,
                 'productPictureUrl' => $productPictureUrl,
                 'successUrl' => $this->ensureHttps($successUrl),
@@ -361,10 +353,9 @@ class TaraMoneyGateway implements PaymentGatewayInterface
                 'phone_number' => $paymentData['phoneNumber'],
             ]);
 
-            // Convert amount to XAF
-            $amountInXAF = $transaction->convertToXAF();
+            $amountInXAF = $this->prepareChargeAmount($transaction);
             if ($amountInXAF === null) {
-                $amountInXAF = $transaction->total_amount;
+                return ['success' => false, 'message' => 'An XAF checkout amount could not be confirmed. Try again shortly.'];
             }
 
             // Create webhook URL — TaraMoney rejects any HTTP link
@@ -390,7 +381,7 @@ class TaraMoneyGateway implements PaymentGatewayInterface
                 'businessId' => $this->businessId,
                 'productId' => $transaction->transaction_id,
                 'productName' => $productName,
-                'productPrice' => (int) $amountInXAF,
+                'productPrice' => $amountInXAF,
                 'phoneNumber' => $paymentData['phoneNumber'],
                 'webHookUrl' => $webhookUrl,
             ];
@@ -472,6 +463,49 @@ class TaraMoneyGateway implements PaymentGatewayInterface
                 'message' => 'An error occurred while creating mobile money payment: '.$e->getMessage(),
             ];
         }
+    }
+
+    private function prepareChargeAmount(Transaction $transaction): ?int
+    {
+        // A repeated Tara request for the same priced transaction must retain its original charge.
+        if ($transaction->payment_gateway_setting_id === $this->settings->id
+            && $transaction->target_currency === 'XAF'
+            && (float) $transaction->original_amount === (float) $transaction->total_amount
+            && (float) $transaction->converted_amount >= 1
+        ) {
+            return (int) $transaction->converted_amount;
+        }
+
+        $sourceCurrency = strtoupper((string) $transaction->currency);
+        $converted = $sourceCurrency === 'XAF'
+            ? (float) $transaction->total_amount
+            : ($sourceCurrency === '' ? null : $transaction->convertToXAF());
+
+        if ($converted === null || ! is_finite($converted) || $converted < 0.5 || $converted >= PHP_INT_MAX) {
+            Log::warning('[TaraMoneyGateway] No valid XAF charge amount', ['transaction_id' => $transaction->transaction_id]);
+
+            return null;
+        }
+
+        // Store exactly the whole-franc amount sent to Tara, even for a native XAF price.
+        $charge = (int) round($converted, 0, PHP_ROUND_HALF_UP);
+        $fields = [
+            'payment_gateway_setting_id' => $this->settings->id,
+            'converted_amount' => $charge,
+            'target_currency' => 'XAF',
+            'source_currency' => $sourceCurrency,
+            'original_amount' => $transaction->total_amount,
+        ];
+
+        if ($sourceCurrency === 'XAF') {
+            $fields += ['exchange_rate' => 1, 'conversion_provider' => 'identity', 'conversion_date' => now()];
+        }
+
+        if (! $transaction->forceFill($fields)->save()) {
+            return null;
+        }
+
+        return $charge;
     }
 
     /**

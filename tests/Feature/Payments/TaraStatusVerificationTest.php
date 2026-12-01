@@ -53,6 +53,49 @@ class TaraStatusVerificationTest extends TestCase
         ]);
     }
 
+    public function test_unavailable_exchange_rate_does_not_initiate_a_tara_charge(): void
+    {
+        $this->transaction->update(['currency' => 'NGN', 'total_amount' => 2500, 'converted_amount' => null]);
+        Http::fake([
+            'https://open.er-api.com/*' => Http::response([], 503),
+            'https://www.dklo.co/api/tara/*' => Http::response(['status' => 'SUCCESS']),
+        ]);
+        $gateway = new TaraMoneyGateway;
+        $gateway->initialize($this->settings);
+
+        $this->assertFalse($gateway->createPayment($this->transaction)['success']);
+        $this->assertFalse($gateway->createMobileMoneyPayment($this->transaction, ['phoneNumber' => '237600000000'])['success']);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'www.dklo.co'));
+    }
+
+    public function test_exact_xaf_checkout_persists_the_amount_needed_to_verify_payment(): void
+    {
+        $this->transaction->update([
+            'currency' => 'XAF', 'total_amount' => 2500, 'expected_currency' => 'XAF',
+            'expected_amount' => 2500, 'converted_amount' => null,
+        ]);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://www.dklo.co/api/tara/paymentlinks' => Http::response([
+                'status' => 'SUCCESS', 'generalLink' => 'https://taramoney.com/pay/test-fixture',
+            ]),
+            'https://www.dklo.co/api/tara/transactions/status' => Http::response([
+                'status' => 'SUCCESS',
+                'payload' => json_encode([
+                    'status' => 'SUCCESS', 'productId' => 'TXN-tara-test',
+                    'businessId' => 'test-business', 'paymentId' => 'payment-test', 'amount' => '2500',
+                ]),
+            ]),
+        ]);
+        $gateway = new TaraMoneyGateway;
+        $gateway->initialize($this->settings);
+
+        $this->assertTrue($gateway->createPayment($this->transaction)['success']);
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/paymentlinks') && $request['productPrice'] === 2500);
+        $this->assertSame(2500.0, (float) $this->transaction->fresh()->converted_amount);
+        $this->assertTrue($gateway->verifyPayment($this->transaction->transaction_id)['verified']);
+    }
+
     public function test_hosted_order_requests_tenant_success_and_failure_urls_separately_from_the_webhook(): void
     {
         $environment = Environment::findOrFail($this->transaction->environment_id);
