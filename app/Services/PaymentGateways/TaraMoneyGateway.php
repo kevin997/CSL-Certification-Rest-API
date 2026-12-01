@@ -465,6 +465,18 @@ class TaraMoneyGateway implements PaymentGatewayInterface
         }
     }
 
+    /** The actual whole-franc amount recorded by the Tara payment attempt. */
+    public static function checkoutCharge(?Transaction $transaction): ?array
+    {
+        if ($transaction?->target_currency !== 'XAF' || ! is_numeric($transaction->converted_amount)) {
+            return null;
+        }
+
+        $amount = (int) $transaction->converted_amount;
+
+        return $amount > 0 ? ['currency' => 'XAF', 'amount' => $amount] : null;
+    }
+
     private function prepareChargeAmount(Transaction $transaction): ?int
     {
         // A repeated Tara request for the same priced transaction must retain its original charge.

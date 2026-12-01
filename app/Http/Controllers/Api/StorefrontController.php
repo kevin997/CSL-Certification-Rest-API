@@ -25,6 +25,7 @@ use App\Services\EnvironmentPaymentConfigService;
 use App\Services\MetaConversionsService;
 use App\Services\OrderService;
 use App\Services\PaymentGateways\PaymentGatewayFactory;
+use App\Services\PaymentGateways\TaraMoneyGateway;
 use App\Services\Payments\PaymentGatewayResolver;
 use App\Services\PaymentService;
 use App\Services\Tax\TaxZoneService;
@@ -1872,6 +1873,10 @@ class StorefrontController extends Controller
                 $responseData['transaction'] = $transaction;
             }
 
+            if ($gatewayCode === 'taramoney') {
+                $responseData['provider_charge'] = TaraMoneyGateway::checkoutCharge($transaction);
+            }
+
             switch ($paymentResult['type'] ?? null) {
                 case 'client_secret':
                     $responseData['payment_type'] = 'stripe';
@@ -2399,6 +2404,13 @@ class StorefrontController extends Controller
                 ...$paymentData,
             ]);
 
+            if (! ($result['success'] ?? false)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $result['message'] ?? 'Payment could not be started.',
+                ], Response::HTTP_BAD_GATEWAY);
+            }
+
             // Update the order with payment method
             $order->payment_method = $paymentGatewaySetting->id;
             $order->save();
@@ -2440,6 +2452,7 @@ class StorefrontController extends Controller
                     break;
 
                 case 'taramoney':
+                    $responseData['provider_charge'] = TaraMoneyGateway::checkoutCharge($transaction);
                     if (! empty($result['general_link'])) {
                         $responseData['redirect_url'] = $result['general_link'];
                         $responseData['general_link'] = $result['general_link'];
