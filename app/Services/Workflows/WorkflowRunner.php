@@ -123,7 +123,7 @@ class WorkflowRunner
                 }
             } elseif ($channel === PaidGoogleDriveAccess::CHANNEL) {
                 $mayHaveSent = true;
-                if (! app(PaidGoogleDriveAccess::class)->grant($coordinates, $stillEligible)) {
+                if (! app(PaidGoogleDriveAccess::class)->grant($coordinates, $stillEligible, $workflow->environment_id)) {
                     $finish('skipped', 'eligibility_changed');
 
                     return;
@@ -179,6 +179,9 @@ class WorkflowRunner
             return [null, $recipient, null, $event];
         }
         if ($channel === PaidGoogleDriveAccess::CHANNEL) {
+            if (! PaidGoogleDriveAccess::matchesPublication($workflow->environment_id, $action['drive_binding_hash'] ?? null)) {
+                return $skip('drive_binding_changed');
+            }
             $address = $owner ? null : app(PaidGoogleDriveAccess::class)->address($event, $workflow->environment_id);
 
             return $address ? [null, $recipient, $address, $event] : $skip('restricted_order_ineligible');
