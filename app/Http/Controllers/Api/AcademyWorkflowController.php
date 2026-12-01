@@ -71,7 +71,7 @@ class AcademyWorkflowController extends Controller
         $driveEnabled = in_array(PaidGoogleDriveAccess::CHANNEL, array_column($definition['actions'], 'channel'), true);
         if ($driveEnabled) {
             try {
-                $ready = app(PaidGoogleDriveAccess::class)->canShare();
+                $ready = app(PaidGoogleDriveAccess::class)->canShare($academy->id);
             } catch (\Throwable) {
                 $ready = false;
             }
@@ -85,11 +85,15 @@ class AcademyWorkflowController extends Controller
             $this->checkVersion($request, $row);
             $definition = $this->definitions->normalize($row->draft, $academy->id);
             $this->definitions->requirePublishable($definition);
-            foreach ($definition['actions'] as $action) {
+            foreach ($definition['actions'] as &$action) {
                 if (! WorkflowDefinition::channelAvailable($action['channel'], $this->whatsapp, $academy->id)) {
                     throw ValidationException::withMessages(['actions' => 'An action uses an unavailable channel.']);
                 }
+                if ($action['channel'] === PaidGoogleDriveAccess::CHANNEL) {
+                    $action['drive_binding_hash'] = PaidGoogleDriveAccess::bindingFor($academy->id)['fingerprint'];
+                }
             }
+            unset($action);
             if ($row->active && $row->published === $definition) {
                 return [];
             }

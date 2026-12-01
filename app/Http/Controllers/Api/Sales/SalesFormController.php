@@ -429,7 +429,7 @@ class SalesFormController extends Controller
      */
     private function validator(Request $request, ?SalesForm $form = null)
     {
-        return Validator::make($request->all(), [
+        $validator = Validator::make($request->all(), [
             'title' => 'required|string|max:255',
             'slug' => [
                 'nullable',
@@ -448,8 +448,9 @@ class SalesFormController extends Controller
             'settings.carousel.enabled' => 'nullable|boolean',
             'settings.carousel.title' => 'nullable|string|max:120',
             'settings.carousel.items' => 'nullable|array|max:20',
-            'settings.carousel.items.*.type' => 'required_with:settings.carousel.items|string|in:image,youtube,facebook',
+            'settings.carousel.items.*.type' => 'required_with:settings.carousel.items|string|in:image,youtube,facebook,video,link',
             'settings.carousel.items.*.url' => ['required_with:settings.carousel.items', 'string', 'max:2048', 'regex:/^https?:\/\//i'],
+            'settings.carousel.items.*.aspect' => 'nullable|in:auto,square,portrait,landscape',
             'settings.carousel.items.*.caption' => 'nullable|string|max:200',
             'settings.bonuses' => 'nullable|array',
             'settings.bonuses.enabled' => 'nullable|boolean',
@@ -474,6 +475,13 @@ class SalesFormController extends Controller
             'access_blocks.*.block_id' => 'nullable|integer|exists:blocks,id',
             'access_blocks.*.activity_id' => 'nullable|integer|exists:activities,id',
         ]);
+
+        $validator->sometimes('settings.carousel.items.*.url', 'url:https', static function ($input, $item): bool {
+            return $item instanceof \Illuminate\Support\Fluent
+                && in_array($item->type, ['video', 'link'], true);
+        });
+
+        return $validator;
     }
 
     private function normalizeSlugInput(Request $request): void

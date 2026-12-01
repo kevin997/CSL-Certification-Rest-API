@@ -13,12 +13,14 @@ use App\Models\SalesForm;
 use App\Models\SalesFormSubmission;
 use App\Models\Transaction;
 use App\Models\User;
+use App\Services\Workflows\PaidGoogleDriveAccess;
 use App\Services\Workflows\WorkflowRunner;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
 use Laravel\Sanctum\Sanctum;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class AcademyWorkflowTest extends TestCase
@@ -229,7 +231,13 @@ class AcademyWorkflowTest extends TestCase
         $this->assertDatabaseCount('user_notifications', 1);
     }
 
-    public function test_restricted_drive_preset_only_grants_named_buyer_once_after_verified_payment(): void
+    public static function driveBindingModes(): array
+    {
+        return ['BootCamps legacy settings' => [false], 'verified space and restricted ACL' => [true]];
+    }
+
+    #[DataProvider('driveBindingModes')]
+    public function test_restricted_drive_preset_only_grants_named_buyer_once_after_verified_payment(bool $verifiedSpace): void
     {
         Http::preventStrayRequests();
         $owner = User::factory()->create();
@@ -248,16 +256,31 @@ class AcademyWorkflowTest extends TestCase
                 'type' => 'service_account', 'client_email' => 'fixture-service@example.test', 'private_key' => $pem,
             ])),
         ]]);
+        if ($verifiedSpace) {
+            config([
+                'services.paid_google_drive.environment_id' => null,
+                'services.paid_google_drive.verified_spaces_json' => json_encode([[
+                    'environment_id' => $academy->id, 'product_id' => $product->id, 'sales_form_id' => $form->id,
+                    'amount_minor' => 250000, 'currency' => 'XAF', 'file_id' => 'TEST_restricted_file_id',
+                    'revision' => str_repeat('c', 32),
+                ]]),
+            ]);
+        }
         $shareable = false;
+        $restricted = false;
         Http::fake([
             'https://oauth2.googleapis.com/token' => Http::response(['access_token' => 'fake-token']),
             'https://www.googleapis.com/drive/v3/files/TEST_restricted_file_id?*' => function () use (&$shareable) {
                 return Http::response(['trashed' => false, 'mimeType' => 'application/vnd.google-apps.document',
                     'capabilities' => ['canShare' => $shareable]]);
             },
-            'https://www.googleapis.com/drive/v3/files/TEST_restricted_file_id/permissions?*' => Http::response([
-                'id' => 'fake-permission', 'type' => 'user', 'role' => 'reader',
-            ]),
+            'https://www.googleapis.com/drive/v3/files/TEST_restricted_file_id/permissions?*' => function ($request) use (&$restricted) {
+                if ($request->method() === 'GET') {
+                    return Http::response(['permissions' => [['type' => $restricted ? 'user' : 'anyone', 'role' => 'reader']]]);
+                }
+
+                return Http::response(['id' => 'fake-permission', 'type' => 'user', 'role' => 'reader']);
+            },
         ]);
         Sanctum::actingAs($owner);
         $this->withHeader('X-Frontend-Domain', 'workflow.example');
@@ -275,6 +298,10 @@ class AcademyWorkflowTest extends TestCase
         $workflow = $this->postJson('/api/academy-workflows', $definition)->assertCreated()->json('data.id');
         $this->postJson("/api/academy-workflows/{$workflow}/publish")->assertUnprocessable();
         $shareable = true;
+        if ($verifiedSpace) {
+            $this->postJson("/api/academy-workflows/{$workflow}/publish")->assertUnprocessable();
+        }
+        $restricted = true;
         $this->postJson("/api/academy-workflows/{$workflow}/publish")->assertOk()->assertJsonPath('data.status', 'active');
         $this->travel(1)->minute();
         $submission = $this->submission($academy, $form);
@@ -289,7 +316,7 @@ class AcademyWorkflowTest extends TestCase
         ]);
         $runner = app(WorkflowRunner::class);
         $runner->run('payment_confirmed', $academy->id, $order->id);
-        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/permissions?'));
+        Http::assertNotSent(fn ($request) => $request->method() === 'POST' && str_contains($request->url(), '/permissions?'));
         $order->update(['status' => Order::STATUS_COMPLETED]);
         $transaction = Transaction::withoutGlobalScopes()->create([
             'environment_id' => $academy->id, 'order_id' => $order->id, 'customer_id' => $submission->user_id,
@@ -298,16 +325,53 @@ class AcademyWorkflowTest extends TestCase
             'paid_at' => now(), 'gateway_transaction_id' => 'test-gateway-reference',
         ]);
         $runner->run('payment_confirmed', $academy->id, $order->id);
-        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/permissions?'));
+        Http::assertNotSent(fn ($request) => $request->method() === 'POST' && str_contains($request->url(), '/permissions?'));
         $transaction->update(['verified_at' => now()]);
         $runner->run('payment_confirmed', $academy->id, $order->id);
         $runner->run('payment_confirmed', $academy->id, $order->id);
-        $grants = Http::recorded(fn ($request) => str_contains($request->url(), '/permissions?'));
+        $grants = Http::recorded(fn ($request) => $request->method() === 'POST' && str_contains($request->url(), '/permissions?'));
         $this->assertCount(1, $grants);
         $request = $grants->first()[0];
         $this->assertSame(['type' => 'user', 'role' => 'reader', 'emailAddress' => $submission->email], $request->data());
         $this->assertStringContainsString('sendNotificationEmail=true', $request->url());
         $this->assertDatabaseHas('academy_workflow_runs', ['channel' => 'google_drive', 'state' => 'accepted']);
+    }
+
+    public function test_verified_documents_are_tenant_scoped_unique_and_bound_to_publication(): void
+    {
+        Http::fake();
+        $legacy = [
+            'environment_id' => 15, 'product_id' => 22, 'sales_form_id' => 10,
+            'price_xaf' => 2500, 'file_id' => 'legacy_doc_on_bootcamps', 'credentials_base64' => 'fixture',
+        ];
+        $binding = [
+            'environment_id' => 54, 'product_id' => 75, 'sales_form_id' => 81,
+            'amount_minor' => 700, 'currency' => 'USD', 'file_id' => 'verified_doc_for_54',
+            'revision' => str_repeat('a', 32),
+        ];
+        $set = fn (array $entries) => config(['services.paid_google_drive' => $legacy + ['verified_spaces_json' => json_encode($entries)]]);
+        $access = PaidGoogleDriveAccess::class;
+        $set([$binding]);
+        $hash = $access::bindingFor(54)['fingerprint'];
+        $this->assertSame(75, $access::productFor(54));
+        $this->assertNull($access::productFor(55));
+        $this->assertTrue($access::matchesPublication(54, $hash));
+        $this->assertFalse($access::matchesPublication(54, null));
+        $this->assertTrue($access::matchesPublication(15, null));
+
+        $set([array_replace($binding, ['revision' => str_repeat('b', 32)])]);
+        $this->assertFalse($access::matchesPublication(54, $hash));
+
+        $set([$binding, array_replace($binding, ['environment_id' => 55])]);
+        $this->assertNull($access::productFor(54));
+        $this->assertNull($access::productFor(55));
+        $this->assertSame(22, $access::productFor(15));
+
+        $set([array_replace($binding, ['file_id' => $legacy['file_id']])]);
+        $this->assertNull($access::productFor(54));
+        $set([]);
+        $this->assertFalse($access::matchesPublication(54, $hash));
+        Http::assertNothingSent();
     }
 
     private function active(Environment $academy, array $definition): AcademyWorkflow

@@ -87,12 +87,13 @@ class WorkflowDefinition
             if ($action['channel'] !== PaidGoogleDriveAccess::CHANNEL) {
                 continue;
             }
+            $binding = PaidGoogleDriveAccess::bindingFor($environmentId);
             if ($data['trigger'] !== 'payment_confirmed' || $action['recipient'] !== 'subject'
-                || ! $filter || $filter !== PaidGoogleDriveAccess::productFor($environmentId)) {
+                || ! $filter || $filter !== ($binding['product_id'] ?? null)) {
                 throw ValidationException::withMessages(['actions' => 'Restricted Drive access requires the configured product and verified buyer payment.']);
             }
-            $action['title'] = PaidGoogleDriveAccess::TITLE;
-            $action['message'] = PaidGoogleDriveAccess::MESSAGE;
+            $action['title'] = $binding['legacy'] ? PaidGoogleDriveAccess::TITLE : PaidGoogleDriveAccess::GENERIC_TITLE;
+            $action['message'] = $binding['legacy'] ? PaidGoogleDriveAccess::MESSAGE : PaidGoogleDriveAccess::GENERIC_MESSAGE;
         }
         unset($action);
 

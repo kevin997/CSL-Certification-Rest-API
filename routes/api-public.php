@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\LegalPageController;
 use App\Http\Controllers\Api\MarketingUnsubscribeController;
 use App\Http\Controllers\Api\MetaBrowserEventController;
 use App\Http\Controllers\Api\ProductLandingPageController;
+use App\Http\Controllers\Api\Sales\SalesFormReviewController;
 use App\Http\Controllers\Api\Sales\SalesFormSubmissionController;
 use App\Http\Controllers\Api\ShortLinkController;
 use App\Http\Controllers\Api\StorefrontController;
@@ -90,6 +91,8 @@ Route::post('/webhooks/media/processing', [MediaAssetController::class, 'process
 
 // Public Sales Forms (render + submit). No authentication required.
 Route::get('/sales-forms/public/{slug}', [SalesFormSubmissionController::class, 'publicShow']);
+Route::get('/sales-forms/public/{slug}/reviews', [SalesFormReviewController::class, 'index'])->middleware('throttle:60,1');
+Route::post('/sales-forms/public/{slug}/reviews', [SalesFormReviewController::class, 'store'])->middleware('throttle:5,10');
 Route::post('/sales-forms/public/{slug}/submit', [SalesFormSubmissionController::class, 'submit']);
 Route::get('/sales-forms/orders/{orderId}/checkout', [SalesFormSubmissionController::class, 'checkoutOrder']);
 Route::post('/sales-forms/orders/{orderId}/continue-payment', [StorefrontController::class, 'continuePayment']);

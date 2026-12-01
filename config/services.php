@@ -223,6 +223,7 @@ return [
         'price_xaf' => env('PAID_GOOGLE_DRIVE_PRICE_XAF'),
         'file_id' => env('PAID_GOOGLE_DRIVE_FILE_ID'),
         'credentials_base64' => env('PAID_GOOGLE_DRIVE_CREDENTIALS_BASE64'),
+        'verified_spaces_json' => env('PAID_GOOGLE_DRIVE_VERIFIED_SPACES_JSON'),
     ],
 
     // Certificate microservice. The endpoint and credentials live on the
