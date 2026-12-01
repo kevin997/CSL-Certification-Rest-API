@@ -96,6 +96,15 @@ class TaraStatusVerificationTest extends TestCase
         $this->assertTrue($gateway->verifyPayment($this->transaction->transaction_id)['verified']);
     }
 
+    public function test_checkout_charge_is_derived_from_the_pinned_xaf_amount_not_the_order_currency(): void
+    {
+        $this->transaction->forceFill(['target_currency' => 'XAF', 'converted_amount' => 2992.34]);
+        $this->assertSame(['currency' => 'XAF', 'amount' => 2992], TaraMoneyGateway::checkoutCharge($this->transaction));
+        $this->transaction->forceFill(['target_currency' => 'USD']);
+        $this->assertNull(TaraMoneyGateway::checkoutCharge($this->transaction));
+        $this->assertNull(TaraMoneyGateway::checkoutCharge(null));
+    }
+
     public function test_hosted_order_requests_tenant_success_and_failure_urls_separately_from_the_webhook(): void
     {
         $environment = Environment::findOrFail($this->transaction->environment_id);
