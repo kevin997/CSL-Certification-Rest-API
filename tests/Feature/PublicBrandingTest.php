@@ -284,4 +284,40 @@ class PublicBrandingTest extends TestCase
         $response->assertUnprocessable()
             ->assertJsonStructure(['errors' => ['primary_color', 'logo_url']]);
     }
+    public function test_homepage_choice_is_owner_scoped_and_preserves_branding_and_landing(): void
+    {
+        $owner = User::factory()->create(['role' => UserRole::INDIVIDUAL_TEACHER]);
+        $intruder = User::factory()->create(['role' => UserRole::INDIVIDUAL_TEACHER]);
+        $space = Environment::factory()->create([
+            'owner_id' => $owner->id,
+            'primary_domain' => 'homepage-choice.example.com',
+            'is_active' => true,
+        ]);
+        $branding = Branding::factory()->create([
+            'environment_id' => $space->id,
+            'user_id' => $owner->id,
+            'company_name' => 'Neon fixture',
+            'primary_color' => '#ffcc00',
+            'landing_page_enabled' => false,
+            'is_active' => true,
+        ]);
+        $url = "/api/environments/{$space->id}/branding";
+        $this->actingAs($intruder)->putJson($url, ['homepage_mode' => 'classic'])->assertForbidden();
+        $this->actingAs($owner)->putJson($url, ['homepage_mode' => 'unknown'])->assertUnprocessable();
+        $this->putJson($url, ['homepage_mode' => 'landing'])->assertUnprocessable();
+        $this->assertNull($branding->fresh()->homepage_mode);
+
+        $branding->update(['landing_page_enabled' => true]);
+        foreach (['classic', 'neon', 'landing'] as $mode) {
+            $this->putJson($url, ['homepage_mode' => $mode])->assertOk()
+                ->assertJsonPath('data.homepage_mode', $mode)
+                ->assertJsonPath('data.company_name', 'Neon fixture')
+                ->assertJsonPath('data.primary_color', '#ffcc00')
+                ->assertJsonPath('data.landing_page_enabled', true);
+        }
+        $this->getJson('/api/branding/public?domain=homepage-choice.example.com')
+            ->assertOk()
+            ->assertJsonPath('data.homepage_mode', 'landing')
+            ->assertJsonPath('data.landing_page_published', true);
+    }
 }
