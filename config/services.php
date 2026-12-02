@@ -50,6 +50,11 @@ return [
         'attribution_pixel_id' => env('META_ATTRIBUTION_PIXEL_ID'),
         'access_token' => env('META_CONVERSIONS_ACCESS_TOKEN'),
         'api_version' => env('META_CONVERSIONS_API_VERSION', 'v23.0'),
+        // A separately owned dataset is disabled until the new disclosure and token are ready.
+        'bootcamps_partner_enabled' => env('META_BOOTCAMPS_PARTNER_ENABLED', false),
+        'bootcamps_partner_access_token' => env('META_BOOTCAMPS_PARTNER_ACCESS_TOKEN'),
+        'bootcamps_partner_start_at' => env('META_BOOTCAMPS_PARTNER_START_AT'),
+        'bootcamps_partner_environment_id' => (int) env('META_BOOTCAMPS_PARTNER_ENVIRONMENT_ID', 15),
     ],
 
     'slack' => [

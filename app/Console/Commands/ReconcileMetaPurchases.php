@@ -24,6 +24,7 @@ class ReconcileMetaPurchases extends Command
             return self::FAILURE;
         }
         $formPixels = $meta->attributionPixelIds();
+        $partnerPixel = $meta->bootcampsPartnerPixel();
         $cutover = DB::table('meta_purchase_recovery_state')->where('id', 1)->value('started_at');
         $since = max((string) $cutover, now()->subHours(47)->toDateTimeString());
         $orders = Order::withoutGlobalScopes()->where('total_amount', '>', 0)
@@ -37,11 +38,23 @@ class ReconcileMetaPurchases extends Command
                     ->orWhereExists(fn ($pending) => $pending->selectRaw('1')->from('meta_purchase_deliveries')
                         ->whereColumn('order_id', 'orders.id')->whereNull('delivered_at'));
             })
-            ->where(function ($destinations) use ($pixels, $formPixels, $meta) {
+            ->where(function ($destinations) use ($pixels, $formPixels, $meta, $partnerPixel) {
                 $destinations->where(function ($legacy) use ($pixels) {
                     $legacy->whereNull('sales_form_submission_id')->where('type', '!=', Order::TYPE_SALES_FORM);
                     $this->whereUndelivered($legacy, $pixels);
                 });
+
+                // Retry an already claimed partner event even when both existing
+                // destinations succeeded. This is not a historical import.
+                if ($partnerPixel !== null) {
+                    $destinations->orWhere(function ($partner) use ($partnerPixel) {
+                        $partner->whereNotNull('sales_form_submission_id')
+                            ->whereExists(fn ($pending) => $pending->selectRaw('1')->from('meta_purchase_deliveries')
+                                ->whereColumn('order_id', 'orders.id')->where('pixel_id', $partnerPixel)
+                                ->whereNull('delivered_at')->where('available_at', '<=', now())
+                                ->where('attempts', '<', 20));
+                    });
+                }
 
                 if ($formPixels !== []) {
                     $destinations->orWhere(function ($forms) use ($formPixels, $meta) {

@@ -360,6 +360,64 @@ class MetaConversionsServiceTest extends TestCase
         ]);
     }
 
+    public function test_separately_owned_dataset_requires_fresh_explicit_permission_and_uses_its_own_token(): void
+    {
+        $this->travelTo(now()->startOfSecond());
+        $third = MetaConversionsService::BOOTCAMPS_PARTNER_PIXEL;
+        config([
+            'services.meta_conversions.pixel_ids' => [$third, '1517457506666848'],
+            'services.meta_conversions.bootcamps_partner_enabled' => true,
+            'services.meta_conversions.bootcamps_partner_access_token' => 'third-fixture-token',
+            'services.meta_conversions.bootcamps_partner_start_at' => now()->subMinute()->utc()->format('Y-m-d\\TH:i:s\\Z'),
+            'services.meta_conversions.bootcamps_partner_environment_id' => $this->environment->id,
+        ]);
+        $submission = $this->submission();
+        $this->grantAdsConsent($submission);
+        $this->order->update(['type' => Order::TYPE_SALES_FORM, 'sales_form_submission_id' => $submission->id]);
+        Transaction::withoutGlobalScopes()->create([
+            'transaction_id' => 'TXN-META-PARTNER', 'environment_id' => $this->environment->id,
+            'order_id' => $this->order->id, 'amount' => 8.38, 'total_amount' => 8.38, 'currency' => 'USD',
+            'status' => Transaction::STATUS_COMPLETED, 'verified_at' => now(), 'paid_at' => now(),
+        ]);
+        Http::preventStrayRequests();
+        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
+        $meta = app(MetaConversionsService::class);
+        $this->assertNotContains($third, $meta->pixelIds());
+        $this->assertNotContains($third, $meta->browserPixels('https://bootcamps.csl-brands.com'));
+        $meta->purchase($this->order->fresh());
+        Http::assertSentCount(2);
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), '/'.$third.'/events'));
+
+        MarketingConsent::grant($submission, MetaConversionsService::BOOTCAMPS_PARTNER_CONSENT_CHANNEL,
+            'sales_form', MetaConversionsService::BOOTCAMPS_PARTNER_CONSENT_VERSION, now());
+        $meta->purchase($this->order->fresh());
+        $meta->purchase($this->order->fresh());
+        Http::assertSentCount(3);
+        Http::assertSent(fn (Request $r) => str_contains($r->url(), '/'.$third.'/events')
+            && $r->hasHeader('Authorization', 'Bearer third-fixture-token')
+            && $r['data'][0]['event_name'] === 'Purchase'
+            && $r['data'][0]['event_id'] === 'purchase:order:'.$this->order->id
+            && $r['data'][0]['user_data'] === ['em' => hash('sha256', 'buyer@example.test')]);
+        Http::assertNotSent(fn (Request $r) => ! str_contains($r->url(), '/'.$third.'/events')
+            && $r->hasHeader('Authorization', 'Bearer third-fixture-token'));
+    }
+
+    public function test_partner_destination_cannot_be_enabled_without_an_exact_live_bootcamps_scope(): void
+    {
+        $meta = app(MetaConversionsService::class);
+        config([
+            'services.meta_conversions.bootcamps_partner_enabled' => true,
+            'services.meta_conversions.bootcamps_partner_start_at' => now()->subMinute()->utc()->format('Y-m-d\\TH:i:s\\Z'),
+            'services.meta_conversions.bootcamps_partner_environment_id' => $this->environment->id,
+        ]);
+        $this->assertNull($meta->bootcampsPartnerPixel());
+        config(['services.meta_conversions.bootcamps_partner_access_token' => 'third-fixture-token']);
+        $this->assertFalse($meta->offersBootcampsPartnerMeasurement($this->environment, 'https://other.example.test'));
+        $this->assertTrue($meta->offersBootcampsPartnerMeasurement($this->environment, 'https://bootcamps.csl-brands.com'));
+        config(['services.meta_conversions.bootcamps_partner_environment_id' => $this->environment->id + 1]);
+        $this->assertFalse($meta->offersBootcampsPartnerMeasurement($this->environment, 'https://bootcamps.csl-brands.com'));
+    }
+
     private function submission(): SalesFormSubmission
     {
         $form = SalesForm::withoutGlobalScopes()->create([
