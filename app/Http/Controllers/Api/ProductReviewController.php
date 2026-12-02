@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\EnsureAcademyStaff;
 use App\Models\ProductReview;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -27,11 +28,13 @@ class ProductReviewController extends Controller
             ], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
-        $environmentId = $request->input('environment_id') ?? session('current_environment_id');
+        $environmentId = (int) $request->attributes->get(EnsureAcademyStaff::ACADEMY_ID);
+        abort_unless($environmentId > 0, 403);
+        abort_if($request->filled('environment_id') && (string) $request->input('environment_id') !== (string) $environmentId, 403);
 
         $query = ProductReview::query()
             ->with(['product:id,name,slug,thumbnail_path', 'user:id,name,email'])
-            ->when($environmentId, fn ($query) => $query->where('environment_id', $environmentId))
+            ->where('environment_id', $environmentId)
             ->when($request->filled('product_id'), fn ($query) => $query->where('product_id', $request->input('product_id')))
             ->when($request->filled('status'), fn ($query) => $query->where('status', $request->input('status')))
             ->when($request->filled('search'), function ($query) use ($request) {
@@ -65,10 +68,12 @@ class ProductReviewController extends Controller
             ], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
-        $environmentId = $request->input('environment_id') ?? session('current_environment_id');
+        $environmentId = (int) $request->attributes->get(EnsureAcademyStaff::ACADEMY_ID);
+        abort_unless($environmentId > 0, 403);
+        abort_if($request->filled('environment_id') && (string) $request->input('environment_id') !== (string) $environmentId, 403);
 
         $review = ProductReview::query()
-            ->when($environmentId, fn ($query) => $query->where('environment_id', $environmentId))
+            ->where('environment_id', $environmentId)
             ->findOrFail($id);
 
         $review->status = $request->input('status');
@@ -84,10 +89,12 @@ class ProductReviewController extends Controller
 
     public function destroy(Request $request, int $id)
     {
-        $environmentId = $request->input('environment_id') ?? session('current_environment_id');
+        $environmentId = (int) $request->attributes->get(EnsureAcademyStaff::ACADEMY_ID);
+        abort_unless($environmentId > 0, 403);
+        abort_if($request->filled('environment_id') && (string) $request->input('environment_id') !== (string) $environmentId, 403);
 
         $review = ProductReview::query()
-            ->when($environmentId, fn ($query) => $query->where('environment_id', $environmentId))
+            ->where('environment_id', $environmentId)
             ->findOrFail($id);
 
         $review->delete();

@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\Learner\CourseController;
+use App\Http\Controllers\Api\Learner\CourseReviewController;
 use App\Http\Controllers\Api\Learner\DashboardController;
 use App\Http\Controllers\Api\Learner\EnrollmentController;
 use App\Http\Controllers\Api\Learner\OrderController;
@@ -38,6 +39,9 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->pr
     // Course routes
     Route::get('/courses', [CourseController::class, 'index']);
     Route::get('/courses/{id}', [CourseController::class, 'show']);
+    Route::get('/courses/{id}/review', [CourseReviewController::class, 'show'])->whereNumber('id');
+    Route::post('/courses/{id}/review', [CourseReviewController::class, 'store'])
+        ->whereNumber('id')->middleware('throttle:10,1');
 
     // Enrollment routes
     Route::get('/enrollments', [EnrollmentController::class, 'index']);
