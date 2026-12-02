@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Environment;
+use App\Models\MarketingConsent;
 use App\Models\Order;
 use App\Models\SalesFormSubmission;
 use App\Models\Transaction;
@@ -19,6 +20,14 @@ class MetaConversionsService
     public const ADS_CONSENT_VERSION = '2026-11';
 
     public const ADS_CONSENT_CHANNEL = 'ads_measurement';
+
+    public const BOOTCAMPS_PARTNER_PIXEL = '2123955181806097';
+
+    public const BOOTCAMPS_PARTNER_CONSENT_CHANNEL = 'meta_partner_attribution';
+
+    public const BOOTCAMPS_PARTNER_CONSENT_VERSION = 'bootcamps-meta-partner-v1';
+
+    private const BOOTCAMPS_ORIGIN = 'https://bootcamps.csl-brands.com';
 
     public function purchase(Order $order): void
     {
@@ -70,7 +79,8 @@ class MetaConversionsService
                 : null,
             $eventTime,
             $order,
-            pixels: $submission ? $this->attributionPixelIds() : null
+            pixels: $submission ? $this->formDestinations($submission, $eventTime) : null,
+            partnerSubmission: $submission
         );
     }
 
@@ -95,7 +105,8 @@ class MetaConversionsService
             ], $this->orderContent($order)),
             $this->orderUserData($order),
             $order->environment ? TenantUrl::to($order->environment, '/checkout/continue-payment/'.$order->id) : null,
-            pixels: $submission ? $this->attributionPixelIds() : null
+            pixels: $submission ? $this->formDestinations($submission, now()) : null,
+            partnerSubmission: $submission
         );
     }
 
@@ -126,7 +137,7 @@ class MetaConversionsService
         $needsRetry = false;
         foreach ($events as $name => $id) {
             try {
-                $this->send($name, $id, $content, $this->submissionUserData($submission), $url, $eventTime, submission: $submission, pixels: $this->attributionPixelIds());
+                $this->send($name, $id, $content, $this->submissionUserData($submission), $url, $eventTime, submission: $submission, pixels: $this->formDestinations($submission, $eventTime), partnerSubmission: $submission);
             } catch (\RuntimeException) {
                 $needsRetry = true;
             }
@@ -176,6 +187,58 @@ class MetaConversionsService
         $target = trim((string) $target);
 
         return in_array($target, $configured, true) ? [$target] : [];
+    }
+
+    public function bootcampsPartnerPixel(): ?string
+    {
+        $token = config('services.meta_conversions.bootcamps_partner_access_token');
+
+        return config('services.meta_conversions.bootcamps_partner_enabled') === true
+            && is_string($token) && trim($token) !== '' && $this->bootcampsPartnerStartAt() !== null
+            ? self::BOOTCAMPS_PARTNER_PIXEL : null;
+    }
+
+    private function bootcampsPartnerStartAt(): ?Carbon
+    {
+        $value = config('services.meta_conversions.bootcamps_partner_start_at');
+        if (! is_string($value) || ! preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D', $value)) {
+            return null;
+        }
+        try {
+            $parsed = Carbon::createFromFormat('!Y-m-d\\TH:i:s\\Z', $value, 'UTC');
+
+            return $parsed && $parsed->format('Y-m-d\\TH:i:s\\Z') === $value ? $parsed : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    public function offersBootcampsPartnerMeasurement(Environment $environment, ?string $origin): bool
+    {
+        $start = $this->bootcampsPartnerStartAt();
+
+        return $this->bootcampsPartnerPixel() !== null && $start !== null && now()->gte($start)
+            && (int) $environment->getKey() === (int) config('services.meta_conversions.bootcamps_partner_environment_id', 15)
+            && $origin === self::BOOTCAMPS_ORIGIN
+            && TenantUrl::isLive($environment) && TenantUrl::base($environment) === self::BOOTCAMPS_ORIGIN;
+    }
+
+    private function formDestinations(SalesFormSubmission $submission, CarbonInterface $time): array
+    {
+        $legacy = $this->attributionPixelIds();
+        $start = $this->bootcampsPartnerStartAt();
+        if (! $start || $time->lt($start) || ! $submission->created_at || $submission->created_at->lt($start)
+            || ! $submission->environment || ! $this->offersBootcampsPartnerMeasurement($submission->environment, self::BOOTCAMPS_ORIGIN)) {
+            return $legacy;
+        }
+        $consent = MarketingConsent::latestStateFor($submission, self::BOOTCAMPS_PARTNER_CONSENT_CHANNEL);
+        if ($consent?->status !== MarketingConsent::STATUS_GRANTED
+            || $consent->terms_version !== self::BOOTCAMPS_PARTNER_CONSENT_VERSION
+            || ! $consent->granted_at || $consent->granted_at->lt($start) || $consent->granted_at->gt($time->copy()->addSecond())) {
+            return $legacy;
+        }
+
+        return [...$legacy, self::BOOTCAMPS_PARTNER_PIXEL];
     }
 
     public function browserIdentifier(mixed $value, string $kind): ?string
@@ -308,12 +371,12 @@ class MetaConversionsService
         ], $browserData['url'] ?? null, pixels: $this->browserPixels($browserData['origin'] ?? null));
     }
 
-    private function send(string $name, string $eventId, array $customData, array $userData, ?string $url = null, ?CarbonInterface $eventTime = null, ?Order $purchase = null, ?SalesFormSubmission $submission = null, ?array $pixels = null): void
+    private function send(string $name, string $eventId, array $customData, array $userData, ?string $url = null, ?CarbonInterface $eventTime = null, ?Order $purchase = null, ?SalesFormSubmission $submission = null, ?array $pixels = null, ?SalesFormSubmission $partnerSubmission = null): void
     {
         $pixelIds = $pixels ?? $this->pixelIds();
         $token = config('services.meta_conversions.access_token');
         $version = config('services.meta_conversions.api_version');
-        if ($pixelIds === [] || ! $token) {
+        if ($pixelIds === []) {
             return;
         }
 
@@ -333,6 +396,16 @@ class MetaConversionsService
 
         $failed = false;
         foreach ($pixelIds as $pixelId) {
+            $isPartner = $pixelId === self::BOOTCAMPS_PARTNER_PIXEL;
+            $datasetToken = $isPartner ? config('services.meta_conversions.bootcamps_partner_access_token') : $token;
+            if (! is_string($datasetToken) || trim($datasetToken) === '' || ($isPartner && ! $partnerSubmission)) {
+                continue;
+            }
+            $outbound = $event;
+            if ($isPartner) {
+                $outbound['user_data'] = ['em' => $this->hash($partnerSubmission->email)];
+                $outbound['custom_data'] = array_intersect_key($customData, array_flip(['value', 'currency', 'content_type', 'content_ids']));
+            }
             $delivery = $purchase?->exists ? $this->claimPurchase($purchase, $pixelId, $eventTime ?? now()) : null;
             if ($purchase?->exists && $delivery === null) {
                 continue;
@@ -342,14 +415,14 @@ class MetaConversionsService
                 continue;
             }
             if ($delivery !== null) {
-                $event['event_time'] = Carbon::parse($delivery->event_time)->getTimestamp();
+                $outbound['event_time'] = Carbon::parse($delivery->event_time)->getTimestamp();
             }
             $status = null;
             $errorCode = null;
             $accepted = false;
             try {
                 $endpoint = 'https://graph.facebook.com/'.$version.'/'.$pixelId.'/events';
-                $response = Http::withToken($token)->timeout(6)->post($endpoint, ['data' => [$event]]);
+                $response = Http::withToken($datasetToken)->timeout(6)->post($endpoint, ['data' => [$outbound]]);
                 $status = $response->status();
                 $accepted = $response->successful() && (int) $response->json('events_received', 0) > 0;
                 $errorCode = is_numeric($response->json('error.code')) ? (int) $response->json('error.code') : null;
@@ -468,7 +541,7 @@ class MetaConversionsService
             }
 
             $id = trim((string) $candidate);
-            if (preg_match('/^\d{5,20}$/', $id) === 1) {
+            if ($id !== self::BOOTCAMPS_PARTNER_PIXEL && preg_match('/^\d{5,20}$/', $id) === 1) {
                 $ids[$id] = true;
             }
         }

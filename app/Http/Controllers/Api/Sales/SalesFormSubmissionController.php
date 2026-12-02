@@ -238,6 +238,15 @@ class SalesFormSubmissionController extends Controller
                     MetaConversionsService::ADS_CONSENT_VERSION, now());
             }
 
+            // Separate affirmative permission: existing funnel measurement is not
+            // authorization to share with this separately owned dataset.
+            if ($request->input('meta.bootcamps_partner_consent') === true
+                && $request->input('meta.bootcamps_partner_consent_version') === MetaConversionsService::BOOTCAMPS_PARTNER_CONSENT_VERSION
+                && $meta->offersBootcampsPartnerMeasurement($environment, $request->header('Origin'))) {
+                MarketingConsent::grant($submission, MetaConversionsService::BOOTCAMPS_PARTNER_CONSENT_CHANNEL, 'sales_form',
+                    MetaConversionsService::BOOTCAMPS_PARTNER_CONSENT_VERSION, now());
+            }
+
             foreach (['email', 'whatsapp'] as $channel) {
                 if ((bool) ($marketingConsent[$channel] ?? false)) {
                     MarketingConsent::grant(
