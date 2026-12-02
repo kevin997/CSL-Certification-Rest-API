@@ -707,6 +707,8 @@ class BrandingController extends Controller
                     'logo_url' => $branding->logo_path ?: null,
                     'favicon_url' => $branding->favicon_path ?: null,
                     'banner_url' => $branding->banner_path ?: null,
+                    'homepage_mode' => $branding->homepage_mode,
+                    'landing_page_published' => $branding->landing_page_enabled,
                     'seo_title' => $branding->seo_title,
                     'seo_description' => $branding->seo_description,
                     'primary_color' => $branding->primary_color,
@@ -756,6 +758,8 @@ class BrandingController extends Controller
             return response()->json([
                 'status' => 'success',
                 'data' => [
+                    'homepage_mode' => null,
+                    'landing_page_published' => false,
                     'company_name' => 'CSL',
                     'logo_url' => null,
                     'favicon_url' => null,
@@ -786,6 +790,8 @@ class BrandingController extends Controller
         // Format branding data for public use
         $publicBranding = [
             'id' => $branding->id,
+            'homepage_mode' => $branding->homepage_mode,
+            'landing_page_published' => $branding->landing_page_enabled,
             'company_name' => $branding->company_name,
             'logo_url' => $branding->logo_path ?: null,
             'favicon_url' => $branding->favicon_path ?: null,
@@ -838,7 +844,8 @@ class BrandingController extends Controller
         $hexColorRule = ['nullable', 'string', 'max:7', 'regex:/^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/'];
 
         $validator = Validator::make($request->all(), [
-            'company_name' => 'required|string|max:255',
+            'company_name' => 'required_without:homepage_mode|string|max:255',
+            'homepage_mode' => 'sometimes|required|in:neon,classic,landing',
             'logo_url' => 'nullable|string|url|max:500',
             'favicon_url' => 'nullable|string|url|max:500',
             'banner_url' => 'nullable|string|url|max:500',
@@ -881,7 +888,19 @@ class BrandingController extends Controller
                 $branding->user_id = Auth::id();
             }
 
-            $branding->company_name = $request->company_name;
+            if ($request->has('homepage_mode')) {
+                if ($request->homepage_mode === 'landing' && ! $branding->landing_page_enabled) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'homepage_mode' => ['Publish the landing page before selecting it as the homepage.'],
+                    ]);
+                }
+
+                $branding->homepage_mode = $request->homepage_mode;
+            }
+
+            if ($request->has('company_name') || ! $branding->exists) {
+                $branding->company_name = $request->input('company_name', $environment->name);
+            }
 
             if ($request->has('logo_url')) {
                 $branding->logo_path = $request->logo_url;
