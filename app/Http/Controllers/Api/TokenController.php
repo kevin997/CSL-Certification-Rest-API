@@ -8,6 +8,7 @@ use App\Models\Environment;
 use App\Models\EnvironmentUser;
 use App\Models\User;
 use App\Services\Devices\DeviceRegistrar;
+use App\Support\Auth\RememberedBrowser;
 use App\Support\EffectiveAuthContext;
 use App\Support\EnvironmentLearnerMembership;
 use App\Support\Tenancy\EnvironmentResolver;
@@ -38,9 +39,13 @@ class TokenController extends Controller
             'email' => 'required|email',
             'password' => 'required',
             'device_name' => 'required',
+            'remember_me' => 'sometimes|boolean',
             'environment_id' => 'nullable|exists:environments,id',
         ]);
 
+        $expiresAt = $request->has('remember_me')
+            ? ($request->boolean('remember_me') ? now()->addDays(RememberedBrowser::DAYS) : now()->addMinutes((int) config('session.lifetime')))
+            : null;
         $environmentId = $request->environment_id;
         $user = null;
         $authenticatedViaEnvironment = false;
@@ -186,7 +191,7 @@ class TokenController extends Controller
         if ($binding?->requiresSelection) {
             $userRoleValue = $user->role instanceof UserRole ? $user->role->value : $user->role;
             $abilities = $userRoleValue ? ['role:'.$userRoleValue] : [];
-            $token = $user->createToken($request->device_name, $abilities)->plainTextToken;
+            $token = $user->createToken($request->device_name, $abilities, $expiresAt)->plainTextToken;
 
             if ($authenticatedViaEnvironment) {
                 $this->autoHealPassword($user, $request->password);
@@ -198,6 +203,7 @@ class TokenController extends Controller
 
             return response()->json([
                 'token' => $token,
+                'expires_at' => $expiresAt?->getTimestamp(),
                 'user' => $responseUser,
                 'environment_id' => null,
                 ...$authContext,
@@ -265,7 +271,7 @@ class TokenController extends Controller
             }
 
             // Create token with abilities
-            $token = $user->createToken($request->device_name, $abilities)->plainTextToken;
+            $token = $user->createToken($request->device_name, $abilities, $expiresAt)->plainTextToken;
 
         } else {
             // No environment specified, regular user access
@@ -279,7 +285,7 @@ class TokenController extends Controller
                 $abilities[] = 'role:'.$userRoleValue;
             }
 
-            $token = $user->createToken($request->device_name, $abilities)->plainTextToken;
+            $token = $user->createToken($request->device_name, $abilities, $expiresAt)->plainTextToken;
         }
 
         if ($authenticatedViaEnvironment) {
@@ -301,6 +307,7 @@ class TokenController extends Controller
 
         return response()->json([
             'token' => $token,
+            'expires_at' => $expiresAt?->getTimestamp(),
             'user' => $responseUser,
             'environment_id' => $environmentId,
             ...$authContext,
