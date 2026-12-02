@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\AcademyActivityController;
+use App\Http\Controllers\Api\AcademyWhatsAppController;
 use App\Http\Controllers\Api\AcademyWorkflowController;
 use App\Http\Controllers\Api\ActivityCompletionController;
 use App\Http\Controllers\Api\ActivityController;
@@ -12,7 +13,6 @@ use App\Http\Controllers\Api\Admin\EnvironmentPaymentConfigController;
 use App\Http\Controllers\Api\Admin\PasswordLinkController;
 use App\Http\Controllers\Api\Admin\SystemDashboardController;
 use App\Http\Controllers\Api\Admin\WahaSessionController;
-use App\Http\Controllers\Api\AcademyWhatsAppController;
 use App\Http\Controllers\Api\Admin\WithdrawalRequestController;
 use App\Http\Controllers\Api\AnalyticsController;
 use App\Http\Controllers\Api\AnalyticsWidgetsController;
@@ -78,11 +78,13 @@ use App\Http\Controllers\Api\LiveSessionController;
 use App\Http\Controllers\Api\LiveSessionTokenController;
 use App\Http\Controllers\Api\MarketingAutomationController;
 use App\Http\Controllers\Api\MarketplaceController;
+use App\Http\Controllers\Api\MeasurementDestinationController;
 use App\Http\Controllers\Api\Onboarding\DemoOnboardingController;
 use App\Http\Controllers\Api\Onboarding\OnboardingController;
 use App\Http\Controllers\Api\Onboarding\StandaloneOnboardingController;
 use App\Http\Controllers\Api\Onboarding\SupportedOnboardingController;
 use App\Http\Controllers\Api\OrderController;
+use App\Http\Controllers\Api\OrderPaymentLinkController;
 use App\Http\Controllers\Api\PaymentGatewayController;
 use App\Http\Controllers\Api\PersonalizationRequestController;
 use App\Http\Controllers\Api\PlanController;
@@ -98,6 +100,7 @@ use App\Http\Controllers\Api\QuestionController;
 use App\Http\Controllers\Api\QuizContentController;
 use App\Http\Controllers\Api\ReferralController;
 use App\Http\Controllers\Api\ReferralEnvironmentController;
+use App\Http\Controllers\Api\ReorderVideoCatalogueController;
 use App\Http\Controllers\Api\Sales\AuthController;
 use App\Http\Controllers\Api\Sales\SalesAgentController;
 use App\Http\Controllers\Api\Sales\SalesDashboardController;
@@ -574,7 +577,7 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     Route::post('/activities/{activityId}/video', [VideoContentController::class, 'store']);
     Route::get('/activities/{activityId}/video', [VideoContentController::class, 'show']);
     Route::put('/activities/{activityId}/video', [VideoContentController::class, 'update']);
-    Route::put('/activities/{activityId}/video/order', \App\Http\Controllers\Api\ReorderVideoCatalogueController::class)
+    Route::put('/activities/{activityId}/video/order', ReorderVideoCatalogueController::class)
         ->whereNumber('activityId');
     Route::delete('/activities/{activityId}/video', [VideoContentController::class, 'destroy']);
     Route::delete('/activities/{activityId}/video/{videoContentId}', [VideoContentController::class, 'destroyVideo']);
@@ -804,6 +807,14 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     Route::post('/marketing-automations/{trigger}/generate-copy', [MarketingAutomationController::class, 'generateCopy'])->middleware('licence.feature:marketing_automations');
     Route::put('/marketing-automations/{trigger}', [MarketingAutomationController::class, 'upsert'])->middleware('licence.feature:marketing_automations');
 
+    Route::prefix('measurement-destinations')->middleware('throttle:30,1')
+        ->controller(MeasurementDestinationController::class)->group(function () {
+            Route::get('/', 'index');
+            Route::post('/', 'store');
+            Route::patch('/{destination}', 'update')->whereNumber('destination');
+            Route::delete('/{destination}', 'destroy')->whereNumber('destination');
+        });
+
     // "Notify me" interest in coming-soon integrations
     Route::get('/integration-interests', [IntegrationInterestController::class, 'index']);
     Route::post('/integration-interests', [IntegrationInterestController::class, 'store']);
@@ -822,7 +833,7 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     Route::get('/orders', [OrderController::class, 'index'])->middleware('academy.staff');
     Route::post('/orders', [OrderController::class, 'store']);
     Route::get('/orders/{id}', [OrderController::class, 'show']);
-    Route::post('/orders/{orderId}/payment-link', \App\Http\Controllers\Api\OrderPaymentLinkController::class)
+    Route::post('/orders/{orderId}/payment-link', OrderPaymentLinkController::class)
         ->whereNumber('orderId');
     Route::put('/orders/{id}/status', [OrderController::class, 'updateStatus']);
     Route::get('/my-orders', [OrderController::class, 'myOrders']);
