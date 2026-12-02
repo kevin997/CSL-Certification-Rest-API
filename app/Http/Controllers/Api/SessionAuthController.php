@@ -8,6 +8,7 @@ use App\Models\Environment;
 use App\Models\EnvironmentUser;
 use App\Models\User;
 use App\Services\Devices\DeviceRegistrar;
+use App\Support\Auth\RememberedBrowser;
 use App\Support\EffectiveAuthContext;
 use App\Support\EnvironmentLearnerMembership;
 use App\Support\Tenancy\EnvironmentResolver;
@@ -40,6 +41,7 @@ class SessionAuthController extends Controller
         $request->validate([
             'email' => 'required|email',
             'password' => 'required',
+            'remember_me' => 'sometimes|boolean',
             'environment_id' => 'nullable|exists:environments,id',
         ]);
 
@@ -201,6 +203,7 @@ class SessionAuthController extends Controller
             Auth::login($user);
             $request->session()->regenerate();
             $request->session()->forget('current_environment_id');
+            $rememberUntil = app(RememberedBrowser::class)->update($request, $user, null);
 
             $authContext = EffectiveAuthContext::for($user, null);
             $responseUser = $user->toArray();
@@ -214,6 +217,7 @@ class SessionAuthController extends Controller
                 'is_account_setup' => null,
                 'api_token' => null,
                 'requires_environment_selection' => true,
+                'remember_until' => $rememberUntil,
                 'environments' => $binding->environments,
             ]);
         }
@@ -288,6 +292,8 @@ class SessionAuthController extends Controller
             $request->session()->forget('current_environment_id');
         }
 
+        $rememberUntil = app(RememberedBrowser::class)->update($request, $user, $environmentId ? (int) $environmentId : null);
+
         $isAccountSetup = null;
         if ($environmentId) {
             $envUser = EnvironmentUser::where('environment_id', $environmentId)
@@ -319,6 +325,7 @@ class SessionAuthController extends Controller
             'is_account_setup' => $isAccountSetup,
             'api_token' => $apiToken,
             'requires_environment_selection' => false,
+            'remember_until' => $rememberUntil,
         ]);
     }
 
@@ -329,6 +336,7 @@ class SessionAuthController extends Controller
             $request->user()->currentAccessToken()->delete();
         }
 
+        app(RememberedBrowser::class)->forget($request);
         Auth::guard('web')->logout();
 
         $request->session()->invalidate();
