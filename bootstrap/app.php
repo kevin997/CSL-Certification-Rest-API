@@ -121,6 +121,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // Rate limiters are configured in FortifyServiceProvider
     })
     ->withExceptions(function (Exceptions $exceptions) {
+        $exceptions->dontFlash(['access_token']);
         $exceptions->render(function (ThrottleRequestsException $exception, Request $request) {
             if ($request->attributes->get(MarkMarketingServiceRequest::ATTRIBUTE) !== true) {
                 return null;
