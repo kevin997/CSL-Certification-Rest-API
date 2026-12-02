@@ -511,9 +511,9 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     Route::get('/invoices/{id}/download', [InvoiceController::class, 'downloadPDF']);
 
     // Product review moderation routes
-    Route::get('/product-reviews', [ProductReviewController::class, 'index']);
-    Route::put('/product-reviews/{id}', [ProductReviewController::class, 'update']);
-    Route::delete('/product-reviews/{id}', [ProductReviewController::class, 'destroy']);
+    Route::get('/product-reviews', [ProductReviewController::class, 'index'])->middleware('academy.staff');
+    Route::put('/product-reviews/{id}', [ProductReviewController::class, 'update'])->middleware('academy.staff');
+    Route::delete('/product-reviews/{id}', [ProductReviewController::class, 'destroy'])->middleware('academy.staff');
 
     // Template routes
     Route::get('/templates', [TemplateController::class, 'index']);

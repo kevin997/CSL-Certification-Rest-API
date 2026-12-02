@@ -1971,6 +1971,7 @@ class StorefrontController extends Controller
         $reviews = ProductReview::where('product_id', $product->id)
             ->where('environment_id', $environment->id)
             ->where('status', 'approved')
+            ->select(['id', 'product_id', 'name', 'rating', 'comment', 'created_at'])
             ->orderBy('created_at', 'desc')
             ->get();
 
@@ -2002,6 +2003,7 @@ class StorefrontController extends Controller
         // Get approved reviews for any product in this environment
         $reviewsQuery = ProductReview::where('environment_id', $environment->id)
             ->where('status', 'approved')
+            ->select(['id', 'product_id', 'name', 'rating', 'comment', 'created_at'])
             ->orderBy('created_at', 'desc');
 
         // Optional: limit the number of reviews returned
