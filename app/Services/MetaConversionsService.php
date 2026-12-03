@@ -3,7 +3,6 @@
 namespace App\Services;
 
 use App\Models\Environment;
-use App\Models\MarketingConsent;
 use App\Models\Order;
 use App\Models\SalesFormSubmission;
 use App\Models\Transaction;
@@ -22,10 +21,6 @@ class MetaConversionsService
     public const ADS_CONSENT_CHANNEL = 'ads_measurement';
 
     public const BOOTCAMPS_PARTNER_PIXEL = '2123955181806097';
-
-    public const BOOTCAMPS_PARTNER_CONSENT_CHANNEL = 'meta_partner_attribution';
-
-    public const BOOTCAMPS_PARTNER_CONSENT_VERSION = 'bootcamps-meta-partner-v1';
 
     private const BOOTCAMPS_ORIGIN = 'https://bootcamps.csl-brands.com';
 
@@ -229,12 +224,6 @@ class MetaConversionsService
         $start = $this->bootcampsPartnerStartAt();
         if (! $start || $time->lt($start) || ! $submission->created_at || $submission->created_at->lt($start)
             || ! $submission->environment || ! $this->offersBootcampsPartnerMeasurement($submission->environment, self::BOOTCAMPS_ORIGIN)) {
-            return $legacy;
-        }
-        $consent = MarketingConsent::latestStateFor($submission, self::BOOTCAMPS_PARTNER_CONSENT_CHANNEL);
-        if ($consent?->status !== MarketingConsent::STATUS_GRANTED
-            || $consent->terms_version !== self::BOOTCAMPS_PARTNER_CONSENT_VERSION
-            || ! $consent->granted_at || $consent->granted_at->lt($start) || $consent->granted_at->gt($time->copy()->addSecond())) {
             return $legacy;
         }
 
