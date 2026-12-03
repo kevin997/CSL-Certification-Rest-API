@@ -43,7 +43,7 @@ class SpaceMeasurementDiagnosticsTest extends TestCase
         ] as [$type, $target, $status, $extra]) {
             $id = $this->draft($headers, $type, $target);
             $this->postJson(self::PATH.'/'.$id.'/diagnose', ['event' => 'Purchase'] + $extra, $headers)
-                ->assertOk()->assertExactJson(['data' => ['result' => $status]]);
+                ->assertOk()->assertExactJsonStructure(['data' => ['result'], 'environment' => ['id', 'name', 'primary_domain', 'domain_verified_at', 'is_demo', 'source', 'detected_domain', 'header_domain']])->assertJsonPath('data.result', $status);
         }
         Http::assertSentCount(5);
         Http::assertSent(fn (Request $request) => str_contains($request->url(), '/11111/events')

@@ -807,12 +807,12 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     Route::post('/marketing-automations/{trigger}/generate-copy', [MarketingAutomationController::class, 'generateCopy'])->middleware('licence.feature:marketing_automations');
     Route::put('/marketing-automations/{trigger}', [MarketingAutomationController::class, 'upsert'])->middleware('licence.feature:marketing_automations');
 
-    Route::prefix('measurement-destinations')->middleware('throttle:30,1')
+    Route::prefix('measurement-destinations')->middleware('throttle:30,1,measurement-settings')
         ->controller(MeasurementDestinationController::class)->group(function () {
             Route::get('/', 'index');
             Route::post('/', 'store');
             Route::patch('/{destination}', 'update')->whereNumber('destination');
-            Route::post('/{destination}/diagnose', 'diagnose')->whereNumber('destination')->middleware('throttle:8,1');
+            Route::post('/{destination}/diagnose', 'diagnose')->whereNumber('destination')->middleware('throttle:8,1,measurement-diagnostics');
             Route::delete('/{destination}', 'destroy')->whereNumber('destination');
         });
 
@@ -1477,4 +1477,3 @@ Route::middleware(['auth:sanctum', 'environment.required'])->prefix('live-settin
     Route::put('/', [EnvironmentLiveSettingsController::class, 'update']);
     Route::get('/usage', [EnvironmentLiveSettingsController::class, 'usage']);
 });
-
