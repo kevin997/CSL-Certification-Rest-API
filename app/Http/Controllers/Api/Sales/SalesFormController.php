@@ -3,16 +3,19 @@
 namespace App\Http\Controllers\Api\Sales;
 
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\EnsureAcademyStaff;
 use App\Models\Course;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\SalesForm;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class SalesFormController extends Controller
 {
@@ -335,6 +338,43 @@ class SalesFormController extends Controller
                 'pending_orders' => (clone $ordersQuery)->where('status', Order::STATUS_PENDING)->count(),
                 'completed_orders' => (clone $ordersQuery)->where('status', Order::STATUS_COMPLETED)->count(),
                 'revenue' => (clone $ordersQuery)->where('status', Order::STATUS_COMPLETED)->sum('total_amount'),
+            ],
+        ]);
+    }
+
+    /**
+     * Accepted submissions in an inclusive UTC date range, without learner data.
+     * The date filters acceptance (record creation), not eventual payment/status.
+     */
+    public function completionAnalytics(Request $request, $id)
+    {
+        $environmentId = $request->attributes->get(EnsureAcademyStaff::ACADEMY_ID);
+        abort_unless(is_int($environmentId) && $environmentId > 0, 403);
+
+        $form = SalesForm::query()->where('environment_id', $environmentId)->findOrFail($id);
+        $dates = $request->validate([
+            'from' => ['required', 'date_format:Y-m-d'],
+            'through' => ['required', 'date_format:Y-m-d', 'after_or_equal:from'],
+        ]);
+        $from = CarbonImmutable::createFromFormat('!Y-m-d', $dates['from'], 'UTC');
+        $through = CarbonImmutable::createFromFormat('!Y-m-d', $dates['through'], 'UTC');
+
+        if ($through->greaterThan($from->addDays(365))) {
+            throw ValidationException::withMessages(['through' => 'Select at most 366 days.']);
+        }
+
+        $accepted = $form->submissions()
+            ->where('environment_id', $environmentId)
+            ->where('created_at', '>=', $from)
+            ->where('created_at', '<', $through->addDay())
+            ->count();
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'from' => $dates['from'],
+                'through' => $dates['through'],
+                'accepted_submissions' => $accepted,
             ],
         ]);
     }
