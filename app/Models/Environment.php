@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\TenantDomainRegistry;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -96,6 +97,14 @@ class Environment extends Model
         static::saved(function (Environment $env) use ($clearDomainCaches): void {
             $clearDomainCaches($env);
 
+            if ($env->wasRecentlyCreated || $env->wasChanged([
+                'primary_domain', 'additional_domains', 'is_active', 'deleted_at',
+            ])) {
+                // A browser preflight uses a separate allowlist cache. Flush only
+                // after commit so other workers cannot repopulate it with old rows.
+                $env->getConnection()->afterCommit(TenantDomainRegistry::forgetAllowedHosts(...));
+            }
+
             // Also clear any previously registered domains that may have changed.
             if ($env->isDirty('primary_domain') && $env->getOriginal('primary_domain')) {
                 Cache::forget('env_by_domain:'.strtolower((string) $env->getOriginal('primary_domain')));
@@ -114,6 +123,7 @@ class Environment extends Model
 
         static::deleted(function (Environment $env) use ($clearDomainCaches): void {
             $clearDomainCaches($env);
+            $env->getConnection()->afterCommit(TenantDomainRegistry::forgetAllowedHosts(...));
         });
     }
 
