@@ -9,6 +9,11 @@ class TenantDomainRegistry
 {
     protected const CACHE_KEY = 'tenant_domains:all_hosts_v3';
 
+    public static function forgetAllowedHosts(): void
+    {
+        Cache::forget(self::CACHE_KEY);
+    }
+
     /**
      * @return array<int, string> hosts (no scheme), may include ports
      */
