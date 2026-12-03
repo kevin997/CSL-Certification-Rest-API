@@ -789,6 +789,7 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
         Route::delete('/sales-forms/{id}', [SalesFormController::class, 'destroy'])->middleware('licence.feature:sales_forms');
         Route::post('/sales-forms/{id}/publish', [SalesFormController::class, 'publish'])->middleware('licence.feature:sales_forms');
         Route::get('/sales-forms/{id}/analytics', [SalesFormController::class, 'analytics']);
+        Route::get('/sales-forms/{id}/analytics/completion', [SalesFormController::class, 'completionAnalytics']);
         Route::get('/sales-forms/{id}/submissions', [SalesFormController::class, 'submissions']);
         Route::get('/sales-forms/{id}/submissions/export', [SalesFormController::class, 'exportSubmissions'])->middleware('licence.feature:data_exports');
         Route::post('/sales-forms/orders/{orderId}/complete', [SalesFormSubmissionController::class, 'completeOrder']);
