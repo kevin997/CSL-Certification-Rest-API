@@ -1,0 +1,9 @@
+# Provider diagnostics for space owners
+Five diagnostic paths, all requiring tenant ownership and a verified primary domain:
+- [Meta Test Events](https://developers.facebook.com/docs/marketing-api/conversions-api/parameters/v25.0/): the explicit Test Events code is required. Check Events Manager for receipt after the API accepts the test.
+- [TikTok Events API 2.0](https://business-api.tiktok.com/portal/docs/events-api-for-web/v1.3): the explicit Test Events code is required. Check Events Manager for receipt.
+- [GA4 debug validation](https://developers.google.com/analytics/devguides/collection/protocol/ga4/validating-events): validates the payload, not the credential; debug requests do not record events in reports.
+- [LinkedIn Conversions API](https://learn.microsoft.com/en-us/linkedin/marketing/integrations/ads-reporting/conversions-api?view=li-lms-2026-10): one eligible conversion rule per event. This check reads the rule and does not post a synthetic conversion into live reporting.
+- [Google Ads](https://developers.google.com/google-ads/api/docs/query/overview): one conversion action per event, as CUSTOMER_ID:CONVERSION_ACTION_ID. The check reads the action using the owner’s scoped OAuth access token and the platform’s configured developer token; it does not post a conversion. Import from a linked GA4 property is an alternative; avoid counting both. GA4 debug traffic is not an import test.
+
+Diagnostics never query learners, submit forms, or charge payments. Meta and TikTok get a unique synthetic ID and a hash of a generated non-personal test identifier. Request destinations are fixed provider hostnames, not URLs supplied by tenants. This patch does not activate routing of real business events. Production readiness additionally requires verified event inputs, consent checks, idempotent non-blocking jobs, revocation handling, platform receipts in the chosen test space, and configuration/migration smoke tests.
