@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use App\Models\Environment;
 use App\Services\MetaConversionsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -18,12 +17,7 @@ class MetaBrowserEventController extends Controller
     {
         $origin = $request->header('Origin');
         $config = ['pixel_ids' => $meta->browserPixels($origin)];
-        if ($origin === 'https://bootcamps.csl-brands.com' && $meta->bootcampsPartnerPixel() !== null) {
-            $space = Environment::withoutGlobalScopes()->find(config('services.meta_conversions.bootcamps_partner_environment_id', 15));
-            if ($space && $meta->offersBootcampsPartnerMeasurement($space, $origin)) {
-                $config['partner_consent_version'] = MetaConversionsService::BOOTCAMPS_PARTNER_CONSENT_VERSION;
-            }
-        }
+
         return response()->json($config)
             ->header('Cache-Control', 'private, no-store')->header('Vary', 'Origin');
     }
