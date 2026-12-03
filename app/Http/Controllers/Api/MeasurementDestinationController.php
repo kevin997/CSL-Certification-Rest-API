@@ -114,4 +114,3 @@ class MeasurementDestinationController extends Controller
         return response()->json(['data' => $data], $status, ['Cache-Control' => 'private, no-store']);
     }
 }
-

@@ -23,4 +23,3 @@ class MeasurementDestination extends Model
         return ['events' => 'array', 'access_token' => 'encrypted'];
     }
 }
-
