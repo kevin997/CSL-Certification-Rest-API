@@ -812,6 +812,7 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
             Route::get('/', 'index');
             Route::post('/', 'store');
             Route::patch('/{destination}', 'update')->whereNumber('destination');
+            Route::post('/{destination}/diagnose', 'diagnose')->whereNumber('destination')->middleware('throttle:8,1');
             Route::delete('/{destination}', 'destroy')->whereNumber('destination');
         });
 
@@ -1476,3 +1477,4 @@ Route::middleware(['auth:sanctum', 'environment.required'])->prefix('live-settin
     Route::put('/', [EnvironmentLiveSettingsController::class, 'update']);
     Route::get('/usage', [EnvironmentLiveSettingsController::class, 'usage']);
 });
+
