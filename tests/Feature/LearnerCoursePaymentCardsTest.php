@@ -116,6 +116,12 @@ class LearnerCoursePaymentCardsTest extends TestCase
             $this->assertSame(['state' => 'payment_required', 'order_id' => null], $cards[$id]['payment_access']);
         }
         $this->order(141, 14, ['status' => 'completed']);
+        $this->assertSame(['state' => 'payment_required', 'order_id' => null],
+            collect($this->listCards()['data'])->firstWhere('id', 14)['payment_access']);
+        DB::table('orders')->where('id', 141)->update(['status' => 'processing']);
+        $this->assertSame(['state' => 'payment_required', 'order_id' => null],
+            collect($this->listCards()['data'])->firstWhere('id', 14)['payment_access']);
+        DB::table('enrollments')->where('course_id', 14)->update(['is_provisional' => false, 'status' => 'active']);
         $this->assertNull(collect($this->listCards()['data'])->firstWhere('id', 14)['payment_access']);
     }
 

@@ -2,6 +2,7 @@
 
 namespace App\Services\Learner;
 
+use App\Models\Enrollment;
 use App\Models\Order;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
@@ -67,22 +68,20 @@ final class CoursePaymentCards
 
     public function forCourse(Collection $enrollments, Collection $orders): ?array
     {
-        if ($orders->contains(fn ($o) => (bool) $o->blocked)) {
-            return null; // Never ask a buyer to pay again while fulfillment catches up.
-        }
+        $blocked = $orders->contains(fn ($o) => (bool) $o->blocked);
 
         if ($enrollments->isNotEmpty()) {
-            $active = $enrollments->filter(fn ($e) => in_array($e->status, ['active', 'enrolled', 'in-progress', 'completed'], true));
+            $active = $enrollments->filter(fn ($e) => in_array($e->status, ['active', Enrollment::STATUS_ENROLLED, Enrollment::STATUS_IN_PROGRESS, Enrollment::STATUS_COMPLETED], true));
             if ($active->isEmpty() || $active->contains(fn ($e) => ! $e->is_provisional || ! $e->sales_form_id)) {
                 return null;
             }
             $orders = $orders->whereIn('sales_form_id', $active->pluck('sales_form_id')->all());
-        } elseif ($orders->isEmpty()) {
+        } elseif ($orders->isEmpty() || $blocked) {
             return null;
         }
 
         $ids = $orders->pluck('id')->unique()->values();
 
-        return ['state' => 'payment_required', 'order_id' => $ids->count() === 1 ? (int) $ids->first() : null];
+        return ['state' => 'payment_required', 'order_id' => ! $blocked && $ids->count() === 1 ? (int) $ids->first() : null];
     }
 }
