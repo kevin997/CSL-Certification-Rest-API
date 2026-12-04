@@ -22,6 +22,11 @@ final class LiveQuote
         } elseif ($currency === 'USD') {
             // A merchant-approved FX rate in milli-XAF per USD, with a hard end time.
             // Store it as an integer and never pull indicative reference rates for checkout.
+            $binding = LiveCheckout::binding((int) $order->environment_id);
+            if ($binding === null || (int) config('olkoo-pay-live.usd_offer_environment_id') !== (int) $order->environment_id
+                || config('olkoo-pay-live.usd_offer_business_id') !== $binding['business']) {
+                return null;
+            }
             $rate = (int) config('olkoo-pay-live.usd_xaf_rate_milli');
             $expires = (int) config('olkoo-pay-live.usd_xaf_rate_expires_at');
             if ($rate < 100000 || $rate > 1500000 || $expires < now()->timestamp ||

@@ -23,15 +23,19 @@ final class MerchantConnectionService
 
     public function begin(Environment $space, string $actor): ?string
     {
-        if (! $this->enabled() || $actor === '' || ! $space->domain_verified_at) {
+        if (! $this->enabled() || $actor === '') {
             return null;
         }
-        $url = parse_url(TenantUrl::to($space, '/'));
+        $shared = ! TenantUrl::isLive($space);
+        $url = parse_url(TenantUrl::base($space));
         if (! is_array($url) || ($url['scheme'] ?? null) !== 'https' || empty($url['host'])
             || isset($url['port']) || isset($url['user']) || isset($url['fragment']) || isset($url['query'])) {
             return null;
         }
         $site = 'https://'.$url['host'];
+        if ($shared && $site !== 'https://app.getkursa.space') {
+            return null;
+        }
         $state = (string) Str::uuid();
         $verifier = $this->base64url(random_bytes(32));
         DB::table('olkoo_merchant_connection_requests')->insert([
@@ -39,7 +43,7 @@ final class MerchantConnectionService
             'encrypted_verifier' => Crypt::encryptString($verifier), 'expires_at' => now()->addMinutes(10),
         ]);
         $signed = $this->proof((int) $space->id, $state, 'request', [
-            'origin' => $site, 'label' => Str::limit((string) $space->name, 95, ''),
+            'origin' => $site, 'shared' => $shared, 'label' => Str::limit((string) $space->name, 95, ''),
             'challenge' => $this->base64url(hash('sha256', $verifier, true)),
         ]);
 

@@ -3,6 +3,8 @@
 return [
     'minimum_xaf' => env('OLKOO_PAY_LIVE_MINIMUM_XAF'),
     'maximum_xaf' => env('OLKOO_PAY_LIVE_MAXIMUM_XAF'),
+    'usd_offer_environment_id' => env('OLKOO_PAY_LIVE_USD_OFFER_ENVIRONMENT_ID'),
+    'usd_offer_business_id' => env('OLKOO_PAY_LIVE_USD_OFFER_BUSINESS_ID'),
     'usd_xaf_rate_milli' => env('OLKOO_PAY_LIVE_USD_XAF_RATE_MILLI'),
     'usd_xaf_rate_expires_at' => env('OLKOO_PAY_LIVE_USD_XAF_RATE_EXPIRES_AT'),
     'merchant_connection_enabled' => (bool) env('OLKOO_PAY_MERCHANT_CONNECTION_ENABLED', false),
