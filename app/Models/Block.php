@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Traits\HasRichMetadata;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -10,7 +11,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Block extends Model
 {
-    use HasFactory, SoftDeletes;
+    use HasRichMetadata, HasFactory, SoftDeletes;
 
     /**
      * The attributes that are mass assignable.
@@ -20,6 +21,8 @@ class Block extends Model
     protected $fillable = [
         'title',
         'description',
+        'title_html',
+        'description_html',
         'order',
         'template_id',
         'status',

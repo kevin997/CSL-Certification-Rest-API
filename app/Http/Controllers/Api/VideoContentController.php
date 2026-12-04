@@ -53,6 +53,8 @@ class VideoContentController extends Controller
         return Validator::make($payload, [
             'title' => 'nullable|string|max:255',
             'description' => 'nullable|string',
+            'title_html' => 'nullable|string|max:8000',
+            'description_html' => 'nullable|string|max:30000',
             'video_url' => ($creating ? 'nullable|string|url|required_without:media_asset_id' : 'nullable|string|url'),
             'media_asset_id' => ($creating ? 'nullable|integer|required_without:video_url' : 'nullable|integer'),
             'video_type' => ($creating ? 'required|string|in:youtube,vimeo,mp4,webm' : 'nullable|string|in:youtube,vimeo,mp4,webm'),
@@ -68,7 +70,7 @@ class VideoContentController extends Controller
     {
         $resolvedTitle = $payload['title'] ?? null;
         if ($resolvedTitle === null || (is_string($resolvedTitle) && trim($resolvedTitle) === '')) {
-            $resolvedTitle = $activity->title ?? $existing?->title;
+            $resolvedTitle = $existing?->title ?? $activity->title;
         }
 
         $data = [
@@ -84,7 +86,7 @@ class VideoContentController extends Controller
             'captions_url' => $payload['captions_url'] ?? null,
         ];
 
-        return array_filter($data, fn($value) => $value !== null);
+        return array_merge(array_filter($data, fn($value) => $value !== null), array_intersect_key($payload, array_flip(['title_html', 'description_html'])));
     }
 
     /**

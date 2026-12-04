@@ -620,7 +620,10 @@ class BlockController extends Controller
 
         $validator = Validator::make($request->all(), [
             'title' => 'nullable|string|max:255',
+            'title' => 'nullable|string|max:255',
             'description' => 'nullable|string',
+            'title_html' => 'nullable|string|max:8000',
+            'description_html' => 'nullable|string|max:30000',
             'is_required' => 'boolean',
             'order' => 'nullable|integer',
         ]);
@@ -642,6 +645,8 @@ class BlockController extends Controller
             'template_id' => $templateId,
             'title' => $request->title,
             'description' => $request->description,
+            'title_html' => $request->input('title_html'),
+            'description_html' => $request->input('description_html'),
             'is_required' => $request->is_required ?? false,
             'order' => $request->order,
             'created_by' => Auth::id(),
@@ -711,7 +716,10 @@ class BlockController extends Controller
         // }
 
         $validator = Validator::make($request->all(), [
+            'title' => 'nullable|string|max:255',
             'description' => 'nullable|string',
+            'title_html' => 'nullable|string|max:8000',
+            'description_html' => 'nullable|string|max:30000',
             'is_required' => 'boolean',
             'order' => 'integer',
         ]);
@@ -962,12 +970,16 @@ class BlockController extends Controller
                 $blockValidator = Validator::make($blockData, [
                     'title' => 'required|string|max:255',
                     'description' => 'nullable|string',
+                    'title_html' => 'nullable|string|max:8000',
+                    'description_html' => 'nullable|string|max:30000',
                     'is_required' => 'boolean',
                     'order' => 'nullable|integer',
                     'activities' => 'array',
                     'activities.*.title' => 'required|string|max:255',
                     'activities.*.type' => 'required|string',
                     'activities.*.description' => 'nullable|string',
+                    'activities.*.title_html' => 'nullable|string|max:8000',
+                    'activities.*.description_html' => 'nullable|string|max:30000',
                     'activities.*.order' => 'nullable|integer',
                     'activities.*.is_required' => 'boolean',
                 ]);
@@ -986,6 +998,8 @@ class BlockController extends Controller
                     'template_id' => $templateId,
                     'title' => $blockData['title'],
                     'description' => $blockData['description'] ?? null,
+                    'title_html' => $blockData['title_html'] ?? null,
+                    'description_html' => $blockData['description_html'] ?? null,
                     'is_required' => $blockData['is_required'] ?? false,
                     'order' => $order,
                     'created_by' => Auth::id(),
@@ -998,6 +1012,8 @@ class BlockController extends Controller
                             'title' => $activityData['title'],
                             'type' => $activityData['type'],
                             'description' => $activityData['description'] ?? null,
+                            'title_html' => $activityData['title_html'] ?? null,
+                            'description_html' => $activityData['description_html'] ?? null,
                             'is_required' => $activityData['is_required'] ?? false,
                             'order' => $activityData['order'] ?? (Activity::where('block_id', $block->id)->max('order') + 1),
                             'created_by' => Auth::id(),

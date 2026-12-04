@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Enums\ActivityType;
 use App\Traits\HasCreatedBy;
+use App\Traits\HasRichMetadata;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -14,7 +15,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Activity extends Model
 {
-    use HasCreatedBy, HasFactory, SoftDeletes;
+    use HasRichMetadata, HasCreatedBy, HasFactory, SoftDeletes;
 
     /**
      * The attributes that are mass assignable.
@@ -24,6 +25,8 @@ class Activity extends Model
     protected $fillable = [
         'title',
         'description',
+        'title_html',
+        'description_html',
         'type',
         'order',
         'block_id',
