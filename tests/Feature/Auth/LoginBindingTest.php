@@ -2,10 +2,12 @@
 
 namespace Tests\Feature\Auth;
 
+use App\Http\Middleware\CheckPlanFeature;
 use App\Models\Environment;
 use App\Models\EnvironmentUser;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
@@ -38,6 +40,49 @@ class LoginBindingTest extends TestCase
             ->assertOk()
             ->assertJsonPath('environment_id', $environment->id)
             ->assertJsonPath('requires_environment_selection', false);
+    }
+
+    public function test_custom_domain_login_is_available_on_free_plans_with_licensing_enforced(): void
+    {
+        config(['licensing.enforcement_enabled' => true]);
+        $environment = Environment::factory()->create(['primary_domain' => 'free-academy.test']);
+        $user = User::factory()->create(['password' => bcrypt('secret-pass')]);
+        $this->member($environment, $user);
+
+        $this->login(['email' => $user->email, 'password' => 'secret-pass'], 'free-academy.test')
+            ->assertOk()
+            ->assertJsonPath('environment_id', $environment->id);
+    }
+
+    public function test_custom_domain_login_still_validates_credentials_with_licensing_enforced(): void
+    {
+        config(['licensing.enforcement_enabled' => true]);
+        $environment = Environment::factory()->create(['primary_domain' => 'free-academy.test']);
+        $user = User::factory()->create(['password' => bcrypt('secret-pass')]);
+        $this->member($environment, $user);
+
+        $this->login(['email' => $user->email, 'password' => 'wrong-pass'], 'free-academy.test')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('credentials');
+        $this->assertDatabaseCount('personal_access_tokens', 0);
+    }
+
+    public function test_free_plan_still_cannot_access_a_webhook_feature_operation(): void
+    {
+        config(['licensing.enforcement_enabled' => true]);
+        $environment = Environment::factory()->create();
+        $request = Request::create('/premium-operation', 'POST');
+        $request->attributes->set('environment', $environment);
+
+        $response = app(CheckPlanFeature::class)->handle(
+            $request,
+            fn () => response()->json(['allowed' => true]),
+            'api_webhooks',
+            'limited',
+        );
+
+        $this->assertSame(403, $response->getStatusCode());
+        $this->assertSame('plan_feature_unavailable', $response->getData(true)['error']);
     }
 
     public function test_the_shared_host_binds_the_single_membership(): void
