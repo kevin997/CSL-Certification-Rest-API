@@ -22,6 +22,20 @@ class RichLearningMetadataTest extends TestCase
         $this->assertNull(RichMetadata::sanitize('<img src=x><iframe>bad</iframe>', false));
     }
 
+    public function test_descriptions_keep_only_safe_links_when_sanitized_and_saved(): void
+    {
+        $source = '<p><a href="https://example.com/guide?lang=fr&amp;page=1" target="_blank" style="color:red"><b>Guide</b></a></p>';
+        $safe = '<p><a href="https://example.com/guide?lang=fr&amp;page=1"><strong>Guide</strong></a></p>';
+        foreach ([Activity::class, Block::class, VideoContent::class] as $model) {
+            $object = new $model(['title' => 'Guide', 'description' => 'Guide', 'title_html' => $source, 'description_html' => $source]);
+            $this->assertSame($safe, $object->description_html);
+            $this->assertSame('<strong>Guide</strong>', $object->title_html);
+        }
+        foreach (['/guide', '//example.com', 'data:text/plain,no', 'https:///example.com', 'https://user@example.com', 'https://example.com/a b'] as $href) {
+            $this->assertSame('<p>Guide</p>', RichMetadata::sanitize('<p><a href="'.$href.'">Guide</a></p>', false));
+        }
+    }
+
     public function test_all_three_models_keep_plain_compatibility_and_clear_stale_formatting(): void
     {
         foreach ([Activity::class, Block::class, VideoContent::class] as $model) {
