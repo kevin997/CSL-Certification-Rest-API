@@ -23,3 +23,9 @@ matched exactly. It does not mean settled or even that an order was paid.
 A conflicting terminal event is rejected; evidence contains a SHA-256 body
 hash, not payer details. Invalid signatures are unauthorized. Keep TaraMoney
 and the original KURSA checkout configuration unchanged during testing.
+
+To run the cross-service regression, provide an ephemeral synthetic envelope
+exported by the Olkoo Pay Java signer test through OLKOO_TEST_INTEROP_FIXTURE
+in the PHPUnit process only. The test sends these exact bytes twice and
+then rejects a signed-body modification. Do not configure this variable or
+place a real credential in a fixture.

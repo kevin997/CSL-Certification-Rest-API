@@ -124,6 +124,39 @@ class OlkooPayTestWebhookTest extends TestCase
         $this->assertDatabaseCount('olkoo_pay_test_webhook_events', 0);
     }
 
+    public function test_interoperates_with_the_actual_java_signed_test_envelope(): void
+    {
+        $fixturePath = getenv('OLKOO_TEST_INTEROP_FIXTURE');
+        if ($fixturePath === false) {
+            $this->markTestSkipped('Synthetic Java envelope not provided.');
+        }
+        $fixture = json_decode(file_get_contents($fixturePath), true, 16, JSON_THROW_ON_ERROR);
+        $event = json_decode($fixture['body'], true, 16, JSON_THROW_ON_ERROR);
+        $headers = $fixture['headers'];
+        config([
+            'olkoo-pay-webhook.business_id' => $event['businessId'],
+            'olkoo-pay-webhook.application_id' => $event['applicationId'],
+            'olkoo-pay-webhook.secret_base64' => $fixture['secretBase64'],
+        ]);
+        DB::table('olkoo_pay_test_intents')->where('intent_id', self::INTENT)->update([
+            'intent_id' => $event['intentId'], 'business_id' => $event['businessId'],
+            'application_id' => $event['applicationId'],
+        ]);
+        $server = [
+            'CONTENT_TYPE' => $headers['Content-Type'],
+            'HTTP_ACCEPT' => 'application/json',
+            'HTTP_OLKOO_EVENT_ID' => $headers['Olkoo-Event-Id'],
+            'HTTP_OLKOO_EVENT_TIMESTAMP' => $headers['Olkoo-Event-Timestamp'],
+            'HTTP_OLKOO_EVENT_KEY_VERSION' => $headers['Olkoo-Event-Key-Version'],
+            'HTTP_OLKOO_EVENT_SIGNATURE' => $headers['Olkoo-Event-Signature'],
+        ];
+        $this->call('POST', self::PATH, [], [], [], $server, $fixture['body'])->assertNoContent();
+        $this->call('POST', self::PATH, [], [], [], $server, $fixture['body'])->assertNoContent();
+        $this->call('POST', self::PATH, [], [], [], $server, $fixture['body'].' ')->assertUnauthorized();
+        $this->assertDatabaseCount('olkoo_pay_test_webhook_events', 1);
+        $this->assertDatabaseHas('orders', ['id' => 101, 'status' => 'pending', 'payment_method' => 'olkoo_pay_test']);
+    }
+
     private function event(array $changes = []): array
     {
         return array_replace([
