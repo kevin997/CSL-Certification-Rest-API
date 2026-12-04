@@ -26,6 +26,7 @@ RUN apt-get update && apt-get install -y \
     libxml2-dev \
     libicu-dev \
     libzip-dev \
+    zlib1g-dev \
     libfreetype6-dev \
     libjpeg62-turbo-dev \
     libpq-dev \
