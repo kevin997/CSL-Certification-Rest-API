@@ -7,6 +7,8 @@ use App\Models\Activity;
 use App\Models\Block;
 use App\Models\VideoContent;
 use App\Support\RichMetadata;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 class RichLearningMetadataTest extends TestCase
@@ -59,5 +61,31 @@ class RichLearningMetadataTest extends TestCase
         $video->fill($clear);
         $this->assertNull($video->description);
         $this->assertNull($video->description_html);
+    }
+
+    public function test_additive_migration_repairs_partial_schema_and_can_be_retried(): void
+    {
+        config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
+        DB::purge('sqlite');
+        $schema = Schema::getFacadeRoot();
+        foreach (['activities', 'blocks', 'video_contents'] as $table) {
+            $schema->create($table, function ($blueprint) use ($table) {
+                $blueprint->id();
+                $blueprint->string('title');
+                if ($table === 'activities') {
+                    $blueprint->text('title_html')->nullable();
+                }
+            });
+            DB::table($table)->insert(['title' => 'Legacy']);
+        }
+        $migration = require database_path('migrations/2026_12_04_090000_add_rich_metadata_to_learning_content.php');
+        $migration->up();
+        $migration->up();
+        foreach (['activities', 'blocks', 'video_contents'] as $table) {
+            $row = DB::table($table)->first();
+            $this->assertSame('Legacy', $row->title);
+            $this->assertNull($row->title_html);
+            $this->assertNull($row->description_html);
+        }
     }
 }
