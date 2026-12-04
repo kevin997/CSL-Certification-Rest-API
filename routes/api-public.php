@@ -10,6 +10,7 @@ use App\Http\Controllers\Api\LandingPagePopupController;
 use App\Http\Controllers\Api\LegalPageController;
 use App\Http\Controllers\Api\MarketingUnsubscribeController;
 use App\Http\Controllers\Api\MetaBrowserEventController;
+use App\Http\Controllers\Api\OlkooPayTestWebhookController;
 use App\Http\Controllers\Api\ProductLandingPageController;
 use App\Http\Controllers\Api\Sales\SalesFormReviewController;
 use App\Http\Controllers\Api\Sales\SalesFormSubmissionController;
@@ -32,6 +33,9 @@ use Illuminate\Support\Facades\Route;
 | EnsureFrontendRequestsAreStateful middleware.
 |
 */
+
+// Dedicated authenticated webhook. Defaults disabled and does not fulfill orders.
+Route::post('/webhooks/olkoo-pay/test', OlkooPayTestWebhookController::class);
 
 // Public branding route - returns branding based on domain
 Route::get('/branding/public', [BrandingController::class, 'getPublicBranding']);
