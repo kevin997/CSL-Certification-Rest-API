@@ -388,7 +388,8 @@ Route::middleware(['throttle:reset'])->group(function () {
 // Token management routes
 // Authentication endpoints with rate limiting
 Route::middleware(['throttle:login'])->group(function () {
-    Route::post('/tokens', [TokenController::class, 'createToken'])->middleware('licence.feature:api_webhooks,limited');
+    // Custom-domain browsers use bearer login on every plan. Feature checks belong on the protected operation.
+    Route::post('/tokens', [TokenController::class, 'createToken']);
 
     Route::post('/session/login', [SessionAuthController::class, 'login']);
     Route::post('/session/logout', [SessionAuthController::class, 'logout'])->middleware('auth:sanctum');
