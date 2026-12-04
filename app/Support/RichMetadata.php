@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use DOMDocument;
+use DOMElement;
 use DOMNode;
 
 final class RichMetadata
@@ -16,12 +17,12 @@ final class RichMetadata
         $dom = new DOMDocument;
         $dom->loadHTML('<!doctype html><meta charset="utf-8"><body>'.$value, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
         $body = $dom->getElementsByTagName('body')->item(0);
-        $out = $body ? self::render($body, $inline) : '';
+        $out = $body ? self::render($body, $inline, false) : '';
 
         return trim(strip_tags($out)) === '' ? null : $out;
     }
 
-    private static function render(DOMNode $parent, bool $inline): string
+    private static function render(DOMNode $parent, bool $inline, bool $inLink): string
     {
         $output = '';
         foreach ($parent->childNodes as $node) {
@@ -38,17 +39,39 @@ final class RichMetadata
                 continue;
             }
             $name = ['b' => 'strong', 'i' => 'em', 'strike' => 's', 'del' => 's'][$name] ?? $name;
+            if ($name === 'a' && ! $inline && ! $inLink && $node instanceof DOMElement) {
+                $href = $node->getAttribute('href');
+                if (self::isWebUrl($href)) {
+                    $output .= '<a href="'.htmlspecialchars($href, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8').'">'
+                        .self::render($node, $inline, true).'</a>';
+
+                    continue;
+                }
+            }
             $allowed = ['strong', 'em', 'u', 's'];
-            if (! $inline) {
+            if (! $inline && ! $inLink) {
                 $allowed = [...$allowed, 'p', 'ul', 'ol', 'li', 'blockquote', 'br'];
             }
             if (in_array($name, $allowed, true)) {
-                $output .= $name === 'br' ? '<br>' : '<'.$name.'>'.self::render($node, $inline).'</'.$name.'>';
+                $output .= $name === 'br' ? '<br>' : '<'.$name.'>'.self::render($node, $inline, $inLink).'</'.$name.'>';
             } else {
-                $output .= self::render($node, $inline);
+                $output .= self::render($node, $inline, $inLink);
             }
         }
 
         return $output;
+    }
+
+    private static function isWebUrl(string $href): bool
+    {
+        if (strlen($href) > 2048 || ! preg_match('~^https?://~i', $href)
+            || preg_match('/[^!-~]/', $href) || strpbrk($href, "<>\\\"'\\\\") !== false
+            || filter_var($href, FILTER_VALIDATE_URL) === false) {
+            return false;
+        }
+
+        $parts = parse_url($href);
+
+        return is_array($parts) && ! empty($parts['host']) && ! isset($parts['user']) && ! isset($parts['pass']);
     }
 }
