@@ -84,10 +84,10 @@ class CourseController extends Controller
                 'template' => function($query) {
                     $query->select(['id', 'title', 'description'])
                         ->with(['blocks' => function($q) {
-                            $q->select(['id', 'template_id', 'title', 'order'])
+                            $q->select(['id', 'template_id', 'title', 'description', 'title_html', 'description_html', 'order'])
                                 ->orderBy('order')
                                 ->with(['activities' => function($a) {
-                                    $a->select(['id', 'block_id', 'title', 'type', 'order'])
+                                    $a->select(['id', 'block_id', 'title', 'description', 'title_html', 'description_html', 'type', 'order'])
                                         ->orderBy('order');
                                 }]);
                         }]);

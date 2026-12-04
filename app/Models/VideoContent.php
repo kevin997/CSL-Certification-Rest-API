@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Traits\HasCreatedBy;
+use App\Traits\HasRichMetadata;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -11,7 +12,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class VideoContent extends Model
 {
-    use HasFactory, SoftDeletes, HasCreatedBy;
+    use HasRichMetadata, HasFactory, SoftDeletes, HasCreatedBy;
 
     /**
      * The attributes that are mass assignable.
@@ -22,6 +23,8 @@ class VideoContent extends Model
         'activity_id',
         'title',
         'description',
+        'title_html',
+        'description_html',
         'video_url',
         'media_asset_id',
         'video_type', // youtube, vimeo, mp4, webm

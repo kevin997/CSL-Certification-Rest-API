@@ -560,6 +560,8 @@ class ActivityController extends Controller
         $validator = Validator::make($request->all(), [
             'title' => 'required|string|max:255',
             'description' => 'nullable|string',
+            'title_html' => 'nullable|string|max:8000',
+            'description_html' => 'nullable|string|max:30000',
             'type' => 'required|string|in:text,video,quiz,lesson,assignment,documentation,event,certificate,feedback,webinar,video_hand_in',
             'is_required' => 'boolean',
             'order' => 'nullable|integer',
@@ -585,6 +587,8 @@ class ActivityController extends Controller
             'block_id' => $blockId,
             'title' => $request->title,
             'description' => $request->description,
+            'title_html' => $request->input('title_html'),
+            'description_html' => $request->input('description_html'),
             'type' => $request->type,
             'is_required' => $request->is_required ?? false,
             'order' => $request->order,
@@ -704,6 +708,8 @@ class ActivityController extends Controller
         $validator = Validator::make($request->all(), [
             'title' => 'string|max:255',
             'description' => 'nullable|string',
+            'title_html' => 'nullable|string|max:8000',
+            'description_html' => 'nullable|string|max:30000',
             'is_required' => 'boolean',
             'order' => 'integer',
             'settings' => 'nullable|json',
