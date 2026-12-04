@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\Api\VideoContentController;
 use App\Models\Activity;
 use App\Models\Block;
 use App\Models\VideoContent;
@@ -36,5 +37,27 @@ class RichLearningMetadataTest extends TestCase
             $this->assertNull($content->description_html);
             $this->assertSame('Description', $content->description);
         }
+    }
+
+    public function test_video_metadata_distinguishes_clear_from_omission(): void
+    {
+        $controller = app(VideoContentController::class);
+        $payload = new \ReflectionMethod($controller, 'videoDataFromPayload');
+        $activity = new Activity(['title' => 'Activity title']);
+        $video = new VideoContent(['title' => 'Custom title', 'description' => 'Old', 'description_html' => '<b>Old</b>']);
+
+        $omitted = $payload->invoke($controller, ['sort_order' => 1], $activity, $video);
+        $this->assertSame('Custom title', $omitted['title']);
+        $this->assertArrayNotHasKey('description', $omitted);
+        $video->fill($omitted);
+        $this->assertSame('Old', $video->description);
+        $this->assertSame('<strong>Old</strong>', $video->description_html);
+
+        $clear = $payload->invoke($controller, ['title' => null, 'description' => null, 'description_html' => null], $activity, $video);
+        $this->assertSame('Activity title', $clear['title']);
+        $this->assertArrayHasKey('description', $clear);
+        $video->fill($clear);
+        $this->assertNull($video->description);
+        $this->assertNull($video->description_html);
     }
 }
