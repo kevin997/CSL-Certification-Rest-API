@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\Learner;
 
 use App\Http\Controllers\Controller;
 use App\Models\Course;
+use App\Services\Learner\CoursePaymentCards;
 use App\Models\Enrollment;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -16,21 +17,22 @@ class CourseController extends Controller
      * @param Request $request
      * @return \Illuminate\Http\JsonResponse
      */
-    public function index(Request $request)
+    public function index(Request $request, CoursePaymentCards $cards)
     {
         $user = Auth::user();
         $environmentId = session('current_environment_id');
 
         // Optimized query with proper indexing and selective loading
         $courses = Course::select(['id', 'title', 'description', 'created_at', 'environment_id', 'template_id'])
-            ->whereHas('enrollments', function ($query) use ($user) {
-                $query->where('user_id', $user->id);
+            ->where(function ($query) use ($user, $environmentId, $cards) {
+                $query->whereHas('enrollments', fn ($q) => $q->where('user_id', $user->id)->where('environment_id', $environmentId))
+                    ->orWhereIn('courses.id', $cards->pendingCourseIds($user->id, (int) $environmentId));
             })
             ->where('environment_id', $environmentId)
             ->with([
-                'enrollments' => function ($query) use ($user) {
-                    $query->select(['id', 'course_id', 'user_id', 'enrolled_at', 'progress_percentage'])
-                        ->where('user_id', $user->id);
+                'enrollments' => function ($query) use ($user, $environmentId) {
+                    $query->select(['id', 'course_id', 'user_id', 'enrolled_at', 'progress_percentage', 'status', 'is_provisional', 'sales_form_id'])
+                        ->where('user_id', $user->id)->where('environment_id', $environmentId);
                 },
                 'template' => function ($query) {
                     $query->select(['id', 'title', 'description']);
@@ -38,6 +40,11 @@ class CourseController extends Controller
             ])
             ->orderBy('created_at', 'desc')
             ->paginate($request->input('per_page', 10));
+
+        $records = $cards->records($user->id, (int) $environmentId, $courses->getCollection()->pluck('id'));
+        foreach ($courses as $course) {
+            $course->payment_access = $cards->forCourse($course->enrollments, $records->get($course->id, collect()));
+        }
 
         return response()->json([
             'status' => 'success',

@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\Learner;
 
 use App\Http\Controllers\Controller;
 use App\Models\Course;
+use App\Services\Learner\CoursePaymentCards;
 use App\Models\Enrollment;
 use App\Models\Order;
 use App\Models\ActivityCompletion;
@@ -19,7 +20,7 @@ class DashboardController extends Controller
      * @param Request $request
      * @return \Illuminate\Http\JsonResponse
      */
-    public function index(Request $request)
+    public function index(Request $request, CoursePaymentCards $cards)
     {
         $user = Auth::user();
         $environmentId = session('current_environment_id');
@@ -92,6 +93,23 @@ class DashboardController extends Controller
             ->limit(30)
             ->get();
             
+        $pendingCourses = Course::select(['id', 'title', 'description', 'template_id', 'environment_id', 'created_at'])
+            ->where('environment_id', $environmentId)
+            ->whereIn('id', $cards->pendingCourseIds($user->id, (int) $environmentId))
+            ->whereDoesntHave('enrollments', fn ($q) => $q->where('user_id', $user->id)->where('environment_id', $environmentId))
+            ->orderByDesc('created_at')->orderByDesc('id')->limit(5)->get();
+        $courseIds = $recentEnrollments->pluck('course_id')->concat($inProgressCourses->pluck('course_id'))->concat($pendingCourses->pluck('id'));
+        $records = $cards->records($user->id, (int) $environmentId, $courseIds);
+        $enrollmentsByCourse = $enrollments->groupBy('course_id');
+        foreach ([$recentEnrollments, $inProgressCourses] as $section) {
+            foreach ($section as $enrollment) {
+                $enrollment->payment_access = $cards->forCourse($enrollmentsByCourse->get($enrollment->course_id, collect()), $records->get($enrollment->course_id, collect()));
+            }
+        }
+        foreach ($pendingCourses as $course) {
+            $course->payment_access = $cards->forCourse(collect(), $records->get($course->id, collect()));
+        }
+
         // Create response data
         $dashboardData = [
             'enrollment_stats' => [
@@ -107,6 +125,7 @@ class DashboardController extends Controller
                 'progress_percentage' => $overallProgressPercentage,
             ],
             'recent_enrollments' => $recentEnrollments,
+            'pending_payment_courses' => $pendingCourses,
             'in_progress_courses' => $inProgressCourses,
             'recent_orders' => $recentOrders,
             'completion_timeline' => $completionTimeline,
