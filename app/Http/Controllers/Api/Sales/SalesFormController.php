@@ -484,6 +484,23 @@ class SalesFormController extends Controller
             'youtube_url' => 'nullable|url|max:2048',
             'settings' => 'nullable|array',
             'settings.payment_gateway_code' => 'nullable|string|max:50',
+            'settings.community_links' => 'sometimes|array|list|max:8',
+            'settings.community_links.*' => 'required|array:label,url',
+            'settings.community_links.*.label' => 'required|string|max:100',
+            'settings.community_links.*.url' => [
+                'bail', 'required', 'string', 'max:2048',
+                static function (string $attribute, string $value, \Closure $fail): void {
+                    $parts = filter_var($value, FILTER_VALIDATE_URL) === false ? false : parse_url($value);
+                    $host = strtolower($parts['host'] ?? '');
+                    if ($parts === false || strtolower($parts['scheme'] ?? '') !== 'https'
+                        || isset($parts['user']) || isset($parts['pass']) || ($parts['port'] ?? 443) !== 443
+                        || str_contains($value, '\\') || preg_match('/[\s\p{Cc}]/u', $value) !== 0
+                        || preg_match('/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/D', $host) !== 1
+                        || preg_match('/\.(?:localhost|local|internal|test|invalid)$/D', $host) === 1) {
+                        $fail('validation.url')->translate();
+                    }
+                },
+            ],
             'settings.carousel' => 'nullable|array',
             'settings.carousel.enabled' => 'nullable|boolean',
             'settings.carousel.title' => 'nullable|string|max:120',
