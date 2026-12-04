@@ -4,6 +4,8 @@ namespace App\Http\Controllers\Api\Learner;
 
 use App\Http\Controllers\Controller;
 use App\Models\Order;
+use App\Payments\Olkoo\LiveCheckout;
+use App\Payments\Olkoo\LiveQuote;
 use App\Models\Product;
 use App\Notifications\OrderCreated;
 use App\Services\Payments\PaymentGatewayResolver;
@@ -81,6 +83,9 @@ class OrderController extends Controller
                 $order->payment_method = $gateway->gateway_name ?? $gateway->code;
             }
         }
+
+        $order->setAttribute('olkoo_payment_state', LiveCheckout::status($order));
+        $order->setAttribute('olkoo_charge_xaf', LiveQuote::chargeForBuyer($order));
 
         return response()->json([
             'status' => 'success',

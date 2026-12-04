@@ -27,6 +27,9 @@ use App\Services\OrderService;
 use App\Services\PaymentGateways\PaymentGatewayFactory;
 use App\Services\PaymentGateways\TaraMoneyGateway;
 use App\Services\Payments\PaymentGatewayResolver;
+use App\Payments\Olkoo\LiveCheckout;
+use App\Payments\Olkoo\LiveQuote;
+use App\Payments\Olkoo\StorefrontCheckoutToken;
 use App\Services\PaymentService;
 use App\Services\Tax\TaxZoneService;
 use App\Services\TelegramService;
@@ -1532,34 +1535,8 @@ class StorefrontController extends Controller
             return response()->json(['message' => 'Environment not found'], 404);
         }
 
-        // A centralized environment transacts through the designated centralized
-        // environment's gateways rather than its own.
-        $paymentConfigService = app(EnvironmentPaymentConfigService::class);
-        $targetEnvironmentId = $paymentConfigService->getEffectiveEnvironmentId($environment->id);
-
-        if ($targetEnvironmentId !== $environment->id) {
-            \Log::info('Using centralized payment gateways', [
-                'requesting_environment' => $environment->id,
-                'target_environment' => $targetEnvironmentId,
-            ]);
-        } else {
-            \Log::info('Using local payment gateways', [
-                'environment' => $environment->id,
-                'use_centralized' => $paymentConfigService->isCentralized($environment->id),
-            ]);
-        }
-
-        // create an array of gateways we don't fetch
-        $excludeGateways = ['lygos'];
-
-        // Get active payment gateways for this environment
-        // Use withoutGlobalScopes() to bypass EnvironmentScope when fetching centralized gateways
-        $gateways = PaymentGatewaySetting::withoutGlobalScopes()
-            ->where('environment_id', $targetEnvironmentId)
-            ->where('status', true)
-            ->whereNotIn('code', $excludeGateways)
-            ->orderBy('sort_order')
-            ->get()
+        $gateways = app(PaymentGatewayResolver::class)->listFor((int) $environment->id)
+            ->reject(fn (PaymentGatewaySetting $gateway) => $gateway->code === 'lygos')
             ->map(fn (PaymentGatewaySetting $gateway) => $this->publicGatewayPayload($gateway))
             ->values();
 
@@ -1850,6 +1827,12 @@ class StorefrontController extends Controller
             $environmentPaymentConfigService = app()->make(EnvironmentPaymentConfigService::class);
 
             $paymentService = new PaymentService($orderService, $gatewayFactory, $commissionService, $taxZoneService, $environmentPaymentConfigService);
+            if ($gatewayCode === LiveCheckout::CODE) {
+                return response()->json(['success' => true, 'data' => array_merge($responseData, [
+                    'payment_type' => LiveCheckout::CODE,
+                    'checkout_token' => StorefrontCheckoutToken::issue($order),
+                ])])->header('Cache-Control', 'no-store');
+            }
             $paymentResult = $paymentService->createPayment($order->id, $gatewayCode, [], $environment->name);
 
             if (! ($paymentResult['success'] ?? false)) {
@@ -2300,9 +2283,30 @@ class StorefrontController extends Controller
      * @param  int  $orderId
      * @return JsonResponse
      */
+    public function olkooCheckoutStatus(Request $request, int $orderId)
+    {
+        $order = Order::withoutGlobalScopes()->with('items.product:id,name')->find($orderId);
+        if (! $order || ! StorefrontCheckoutToken::matches($request->header('X-Olkoo-Checkout-Token'), $order)) {
+            return response()->json(['message' => 'Invalid checkout link'], 403)->header('Cache-Control', 'no-store');
+        }
+
+        return response()->json(['data' => [
+            'id' => $order->id, 'order_number' => $order->order_number, 'status' => $order->status,
+            'payment_method' => LiveCheckout::CODE, 'olkoo_payment_state' => LiveCheckout::status($order),
+            'olkoo_charge_xaf' => LiveQuote::chargeForBuyer($order),
+            'total_amount' => $order->total_amount, 'total' => $order->total_amount,
+            'currency' => $order->currency, 'currency_code' => $order->currency,
+            'items' => $order->items->map(fn ($item) => [
+                'product_id' => $item->product_id, 'name' => $item->product?->name, 'quantity' => $item->quantity,
+                'price' => (float) $item->price, 'is_subscription' => false,
+            ]),
+        ]])->header('Cache-Control', 'no-store');
+    }
+
     public function continuePayment(Request $request, $orderId)
     {
-        $guestCheckout = $request->is('api/sales-forms/orders/*/continue-payment');
+        $olkooStorefront = $request->is('api/storefront/orders/*/olkoo-checkout');
+        $guestCheckout = $olkooStorefront || $request->is('api/sales-forms/orders/*/continue-payment');
         $user = $guestCheckout ? null : $request->user();
         $order = $guestCheckout
             ? Order::withoutGlobalScopes()->find($orderId)
@@ -2317,17 +2321,21 @@ class StorefrontController extends Controller
         }
 
         if ($guestCheckout) {
-            if (! SalesFormCheckoutToken::valid($request->input('checkout_token'), $order)) {
+            $token = $request->input('checkout_token');
+            $valid = $olkooStorefront
+                ? StorefrontCheckoutToken::matches($token, $order) && $request->input('payment_method') === LiveCheckout::CODE
+                : is_string($token) && SalesFormCheckoutToken::valid($token, $order);
+            if (! $valid) {
                 return response()->json(['success' => false, 'message' => 'Invalid checkout link'], 403);
             }
-            $user = $order->user;
+            $user = $olkooStorefront ? null : $order->user;
             // PaymentService and the gateway resolver use the current tenant
             // session, which public API routes do not establish themselves.
             session(['current_environment_id' => $order->environment_id]);
         }
 
         // Validate that the order belongs to the current user
-        if (! $user || $user->id !== $order->user_id) {
+        if (! $olkooStorefront && (! $user || (string) $user->id === '' || (string) $user->id !== (string) $order->user_id)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized access to this order',
@@ -2384,6 +2392,22 @@ class StorefrontController extends Controller
                 ], 400);
             }
 
+            if ($paymentGatewaySetting->code === LiveCheckout::CODE) {
+                $result = app(LiveCheckout::class)->start($order, $paymentGatewaySetting, $paymentData);
+                if (! $result['success']) {
+                    return response()->json($result, 409);
+                }
+
+                app(MetaConversionsService::class)->initiateCheckout($order);
+                return response()->json(['success' => true, 'data' => [
+                    'payment_type' => LiveCheckout::CODE, 'payment_state' => $result['payment_state'],
+                    'order' => ['id' => $order->id, 'status' => $order->fresh()?->status ?? $order->status],
+                ]], 202)->header('Cache-Control', 'no-store');
+            }
+            if ($order->payment_method === LiveCheckout::CODE) {
+                return response()->json(['success' => false, 'message' => 'An Olkoo Pay payment is already in progress.'], 409);
+            }
+
             // Create OrderService instance
             $orderService = app()->make(OrderService::class);
 
@@ -2401,9 +2425,9 @@ class StorefrontController extends Controller
 
             // Process the payment - pass order ID as expected by the method
             $result = $paymentService->processPayment($order->id, [
-                'payment_method' => $paymentGatewaySetting->code, // Use the gateway code from settings
-                'environment_id' => $order->environment_id,
                 ...$paymentData,
+                'payment_method' => $paymentGatewaySetting->code,
+                'environment_id' => $order->environment_id,
             ]);
 
             if (! ($result['success'] ?? false)) {

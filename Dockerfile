@@ -108,6 +108,10 @@ RUN apt-get update && apt-get install -y libpq-dev \
 # Install Redis extension via PECL (rarely change - cached layer)
 RUN pecl install redis && docker-php-ext-enable redis
 
+# Olkoo Pay's mutually authenticated checkout client. Keep this in a separate cached layer.
+ARG GRPC_EXT_VERSION=1.86.0
+RUN MAKEFLAGS=-j2 pecl install grpc-${GRPC_EXT_VERSION} && docker-php-ext-enable grpc
+
 # Install php-rdkafka extension (rarely change - cached layer)
 RUN apt-get update && apt-get install -y librdkafka-dev \
     && pecl install rdkafka \

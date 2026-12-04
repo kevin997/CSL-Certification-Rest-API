@@ -14,6 +14,8 @@ use App\Models\Environment;
 use App\Models\EnvironmentUser;
 use App\Models\MarketingConsent;
 use App\Models\Order;
+use App\Payments\Olkoo\LiveCheckout;
+use App\Payments\Olkoo\LiveQuote;
 use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\SalesForm;
@@ -437,6 +439,9 @@ class SalesFormSubmissionController extends Controller
                 'id' => $order->id,
                 'order_number' => $order->order_number,
                 'status' => $order->status,
+                'payment_method' => $order->payment_method === LiveCheckout::CODE ? LiveCheckout::CODE : null,
+                'olkoo_payment_state' => LiveCheckout::status($order),
+                'olkoo_charge_xaf' => LiveQuote::chargeForBuyer($order),
                 'total_amount' => $order->total_amount,
                 'total' => $order->total_amount,
                 'currency' => $order->currency,
@@ -482,6 +487,10 @@ class SalesFormSubmissionController extends Controller
             ->where('environment_id', $request->attributes->get(EnsureAcademyStaff::ACADEMY_ID))
             ->where('type', Order::TYPE_SALES_FORM)
             ->findOrFail($orderId);
+
+        if (LiveCheckout::status($order) === 'checking') {
+            return response()->json(['success' => false, 'message' => 'Wait for the Olkoo Pay result before completing this order manually.'], 409);
+        }
 
         if ($order->status === Order::STATUS_COMPLETED) {
             return response()->json([

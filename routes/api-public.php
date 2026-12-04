@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\LegalPageController;
 use App\Http\Controllers\Api\MarketingUnsubscribeController;
 use App\Http\Controllers\Api\MetaBrowserEventController;
 use App\Http\Controllers\Api\OlkooPayTestWebhookController;
+use App\Http\Controllers\Api\OlkooPayLiveWebhookController;
 use App\Http\Controllers\Api\ProductLandingPageController;
 use App\Http\Controllers\Api\Sales\SalesFormReviewController;
 use App\Http\Controllers\Api\Sales\SalesFormSubmissionController;
@@ -36,6 +37,7 @@ use Illuminate\Support\Facades\Route;
 
 // Dedicated authenticated webhook. Defaults disabled and does not fulfill orders.
 Route::post('/webhooks/olkoo-pay/test', OlkooPayTestWebhookController::class);
+Route::post('/webhooks/olkoo-pay/live', OlkooPayLiveWebhookController::class);
 
 // Public branding route - returns branding based on domain
 Route::get('/branding/public', [BrandingController::class, 'getPublicBranding']);
@@ -100,6 +102,8 @@ Route::post('/sales-forms/public/{slug}/reviews', [SalesFormReviewController::cl
 Route::post('/sales-forms/public/{slug}/submit', [SalesFormSubmissionController::class, 'submit']);
 Route::get('/sales-forms/orders/{orderId}/checkout', [SalesFormSubmissionController::class, 'checkoutOrder']);
 Route::post('/sales-forms/orders/{orderId}/continue-payment', [StorefrontController::class, 'continuePayment']);
+Route::get('/storefront/orders/{orderId}/olkoo-checkout', [StorefrontController::class, 'olkooCheckoutStatus'])->whereNumber('orderId');
+Route::post('/storefront/orders/{orderId}/olkoo-checkout', [StorefrontController::class, 'continuePayment'])->whereNumber('orderId');
 
 // Short branded checkout links used in WhatsApp/email order messages.
 Route::get('/short-links/{code}', [ShortLinkController::class, 'resolve']);

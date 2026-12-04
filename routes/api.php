@@ -86,6 +86,7 @@ use App\Http\Controllers\Api\Onboarding\SupportedOnboardingController;
 use App\Http\Controllers\Api\OrderController;
 use App\Http\Controllers\Api\OrderPaymentLinkController;
 use App\Http\Controllers\Api\PaymentGatewayController;
+use App\Http\Controllers\Api\OlkooPayLiveGatewayController;
 use App\Http\Controllers\Api\PersonalizationRequestController;
 use App\Http\Controllers\Api\PlanController;
 use App\Http\Controllers\Api\PlatformPaymentController;
@@ -866,6 +867,12 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     Route::put('/profile/photo', [ProfileController::class, 'updateProfilePhoto']);
 
     // Payment Gateway routes
+    Route::middleware(['auth:sanctum', 'academy.staff'])->group(function () {
+        Route::get('/payment-gateways/olkoo-live/connection', [OlkooPayLiveGatewayController::class, 'show']);
+        Route::put('/payment-gateways/olkoo-live/connection', [OlkooPayLiveGatewayController::class, 'update']);
+        Route::post('/payment-gateways/olkoo-live/connect', [OlkooPayLiveGatewayController::class, 'beginConnection']);
+        Route::post('/payment-gateways/olkoo-live/connect/complete', [OlkooPayLiveGatewayController::class, 'finishConnection']);
+    });
     Route::get('/payment-gateways', [PaymentGatewayController::class, 'index']);
     Route::post('/payment-gateways', [PaymentGatewayController::class, 'store'])->middleware('licence.limit:payment_gateways');
     Route::get('/payment-gateways/{id}', [PaymentGatewayController::class, 'show']);

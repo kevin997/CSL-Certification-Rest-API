@@ -16,6 +16,8 @@ use App\Services\Commission\CommissionService;
 use App\Services\PaymentGateways\PaymentGatewayFactory;
 use App\Services\PaymentGateways\PaymentGatewayInterface;
 use App\Services\Payments\PaymentGatewayResolver;
+use App\Payments\Olkoo\LiveCheckout;
+use App\Payments\Olkoo\CheckoutRailClaim;
 use App\Services\Payments\RefundService;
 use App\Services\Payments\WebhookProcessor;
 use App\Services\Tax\TaxZoneService;
@@ -119,6 +121,11 @@ class PaymentService
                     'success' => false,
                     'message' => 'Order not found',
                 ];
+            }
+
+            if ($order->payment_method === LiveCheckout::CODE || $paymentMethod === LiveCheckout::CODE
+                || ! CheckoutRailClaim::claim($order, $paymentMethod)) {
+                return ['success' => false, 'message' => 'Use the dedicated Olkoo Pay checkout for this order.'];
             }
 
             // Check if a transaction already exists for this order
@@ -405,6 +412,10 @@ class PaymentService
             ];
         }
 
+        if ($order->payment_method === LiveCheckout::CODE || ($paymentData['payment_method'] ?? null) === LiveCheckout::CODE) {
+            return ['success' => false, 'message' => 'Use the dedicated Olkoo Pay checkout for this order.'];
+        }
+
         // Check if order is already paid
         if ($order->payment_status === 'paid' || $order->status === Order::STATUS_COMPLETED) {
             return [
@@ -419,6 +430,10 @@ class PaymentService
                 'success' => false,
                 'message' => 'Payment method is required',
             ];
+        }
+
+        if (! CheckoutRailClaim::claim($order, (string) $paymentData['payment_method'])) {
+            return ['success' => false, 'message' => 'A different payment is already in progress for this order.'];
         }
 
         // Process payment based on payment method
