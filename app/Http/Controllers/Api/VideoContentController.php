@@ -70,7 +70,9 @@ class VideoContentController extends Controller
     {
         $resolvedTitle = $payload['title'] ?? null;
         if ($resolvedTitle === null || (is_string($resolvedTitle) && trim($resolvedTitle) === '')) {
-            $resolvedTitle = $existing?->title ?? $activity->title;
+            $resolvedTitle = array_key_exists('title', $payload)
+                ? ($activity->title ?? $existing?->title)
+                : ($existing?->title ?? $activity->title);
         }
 
         $data = [
@@ -86,7 +88,7 @@ class VideoContentController extends Controller
             'captions_url' => $payload['captions_url'] ?? null,
         ];
 
-        return array_merge(array_filter($data, fn($value) => $value !== null), array_intersect_key($payload, array_flip(['title_html', 'description_html'])));
+        return array_merge(array_filter($data, fn($value) => $value !== null), array_intersect_key($payload, array_flip(['description', 'title_html', 'description_html'])));
     }
 
     /**
