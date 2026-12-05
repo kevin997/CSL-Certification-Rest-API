@@ -1,0 +1,68 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Events\OrderCompleted;
+use App\Listeners\ProcessOrderItems;
+use App\Models\Environment;
+use App\Models\Order;
+use App\Models\User;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
+
+final class PaidCoursePeriodLedgerTest extends TestCase
+{
+    public function test_only_verified_tier_receipts_grant_scoped_time_limited_access(): void
+    {
+        $this->assertSame('sqlite', config('database.default'));
+        $this->assertSame(':memory:', config('database.connections.sqlite.database'));
+        $this->assertSame(0, Artisan::call('migrate:fresh', ['--force' => true]));
+        $e = Environment::factory()->create();
+        $u = User::factory()->create();
+        session(['current_environment_id' => $e->id]);
+        $t = DB::table('templates')->insertGetId(['environment_id'=>$e->id,'created_by'=>$u->id,'title'=>'Fixture template']);
+        $c = DB::table('courses')->insertGetId(['environment_id'=>$e->id,'template_id'=>$t,'title'=>'Fixture course','created_by'=>$u->id]);
+        $p = DB::table('products')->insertGetId(['environment_id'=>$e->id,'created_by'=>$u->id,
+            'name'=>'Fixture subscription','slug'=>'fixture-subscription','price'=>1000,'currency'=>'XAF','status'=>'active',
+            'is_subscription'=>1,'subscription_interval'=>'monthly','subscription_interval_count'=>1,'trial_days'=>7]);
+        DB::table('product_courses')->insert(['product_id'=>$p,'course_id'=>$c]);
+        $o = Order::withoutGlobalScopes()->create(['environment_id'=>$e->id,'user_id'=>$u->id,
+            'order_number'=>'ORD-SUB-FIXTURE','status'=>'pending','type'=>Order::TYPE_SUBSCRIPTION_PRODUCT,
+            'total_amount'=>1000,'currency'=>'XAF']);
+
+        $planId = DB::table('course_product_plans')->insertGetId(['product_id'=>$p,'name'=>'Annual',
+            'price'=>1000,'currency'=>'XAF','interval'=>'yearly','interval_count'=>1,'features'=>'[]']);
+        DB::table('order_items')->insert(['order_id'=>$o->id,'product_id'=>$p,'quantity'=>1,'price'=>1000,'total'=>1000,
+            'is_subscription'=>1,'course_product_plan_id'=>$planId,'course_product_plan_terms'=>json_encode([
+                'version'=>1,'product_id'=>$p,'plan_id'=>$planId,'price'=>'1000.00','currency'=>'XAF','interval'=>'yearly','interval_count'=>1])]);
+        $handler = new ProcessOrderItems;
+        try {
+            $handler->handle(new OrderCompleted($o));
+            $this->fail('An event cannot stand in for a receipt.');
+        } catch (\RuntimeException $evidenceError) {
+            $this->assertSame('A matching verified payment is required for a course plan', $evidenceError->getMessage());
+        }
+        $this->assertDatabaseCount('paid_course_periods', 0);
+        $this->assertDatabaseCount('product_subscriptions', 0);
+        $receipt = DB::table('transactions')->insertGetId(['order_id'=>$o->id,'environment_id'=>$e->id,
+            'transaction_id'=>(string) \Illuminate\Support\Str::uuid(),'status'=>'completed','verified_at'=>now(),
+            'paid_at'=>now(),'currency'=>'XAF','amount'=>1000,'total_amount'=>1000,'gateway_transaction_id'=>'test-reference']);
+        $handler->handle(new OrderCompleted($o));
+        $handler->handle(new OrderCompleted($o->fresh()));
+        $this->assertDatabaseCount('paid_course_periods', 1);
+        $this->assertDatabaseCount('enrollments', 0);
+        $access = new \App\Services\Learner\PaidCoursePeriods;
+        $this->assertTrue($access->allowsTemplate($e->id, $u->id, $t));
+        $this->assertFalse($access->allowsTemplate($e->id+1, $u->id, $t));
+        $this->assertFalse($access->allowsTemplate($e->id, $u->id+1, $t));
+        $this->assertFalse($access->allowsTemplate($e->id, $u->id, $t+1));
+        $this->travel(2)->months();
+        $this->assertTrue($access->allowsTemplate($e->id, $u->id, $t));
+        $this->travel(1)->years();
+        $this->assertFalse($access->allowsTemplate($e->id, $u->id, $t));
+        $this->travelBack();
+        DB::table('transactions')->where('id', $receipt)->update(['refunded_at'=>now()]);
+        $this->assertFalse($access->allowsTemplate($e->id, $u->id, $t));
+    }
+}
