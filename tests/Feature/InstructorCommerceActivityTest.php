@@ -54,6 +54,8 @@ final class InstructorCommerceActivityTest extends TestCase
             ['environment_id'=>$b->id, 'verified_at'=>now()],
             ['environment_id'=>$a->id, 'verified_at'=>now(), 'total_amount'=>200],
             ['environment_id'=>$a->id, 'verified_at'=>now(), 'currency'=>'USD'],
+            ['environment_id'=>$a->id, 'verified_at'=>now(), 'purpose'=>'manual_receipt'],
+            ['environment_id'=>$a->id, 'verified_at'=>now(), 'converted_amount'=>1000, 'target_currency'=>'XAF', 'currency'=>'USD'],
             ['environment_id'=>$a->id, 'verified_at'=>now(), 'refunded_at'=>now()],
         ] as $invalid) {
             $id = DB::table('transactions')->insertGetId(array_merge($base, ['transaction_id'=>(string) Str::uuid()], $invalid));
@@ -75,5 +77,11 @@ final class InstructorCommerceActivityTest extends TestCase
             Event::assertDispatched(EnvironmentNotification::class, fn ($event) => $event->type === $type && $event->userId === $a->owner_id && $event->environmentId === $a->id);
         }
         Event::assertDispatchedTimes(EnvironmentNotification::class, 4);
+
+        // Queue outage cannot turn a successfully persisted order into a failed checkout.
+        \Illuminate\Support\Facades\Bus::shouldReceive('dispatch')->once()->andThrow(new \RuntimeException('simulated queue outage'));
+        $o = DB::transaction(fn () => Order::withoutGlobalScopes()->create(['environment_id'=>$a->id,'user_id'=>$buyer->id,
+            'order_number'=>'ORDER-OUTAGE','type'=>'storefront','status'=>'pending','total_amount'=>1000,'currency'=>'XAF']));
+        $this->assertDatabaseHas('orders', ['id'=>$o->id,'order_number'=>'ORDER-OUTAGE']);
     }
 }
