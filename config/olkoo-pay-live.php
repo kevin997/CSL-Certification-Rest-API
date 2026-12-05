@@ -1,0 +1,27 @@
+<?php
+
+return [
+    'minimum_xaf' => env('OLKOO_PAY_LIVE_MINIMUM_XAF'),
+    'maximum_xaf' => env('OLKOO_PAY_LIVE_MAXIMUM_XAF'),
+    'usd_offer_environment_id' => env('OLKOO_PAY_LIVE_USD_OFFER_ENVIRONMENT_ID'),
+    'usd_offer_business_id' => env('OLKOO_PAY_LIVE_USD_OFFER_BUSINESS_ID'),
+    'usd_xaf_rate_milli' => env('OLKOO_PAY_LIVE_USD_XAF_RATE_MILLI'),
+    'usd_xaf_rate_expires_at' => env('OLKOO_PAY_LIVE_USD_XAF_RATE_EXPIRES_AT'),
+    'merchant_connection_enabled' => (bool) env('OLKOO_PAY_MERCHANT_CONNECTION_ENABLED', false),
+    'merchant_connection_assertion_secret' => env('OLKOO_PAY_MERCHANT_CONNECTION_ASSERTION_SECRET'),
+    'linked_spaces' => (bool) env('OLKOO_PAY_LIVE_LINKED_SPACES', false),
+    'kursa_relay_key_base64' => env('OLKOO_PAY_LIVE_KURSA_RELAY_KEY_BASE64'),
+    'checkout_enabled' => (bool) env('OLKOO_PAY_LIVE_CHECKOUT_ENABLED', false),
+    'grpc_endpoint' => env('OLKOO_PAY_LIVE_GRPC_ENDPOINT'),
+    'grpc_ca' => env('OLKOO_PAY_LIVE_GRPC_CA'),
+    'grpc_client_certificate' => env('OLKOO_PAY_LIVE_GRPC_CLIENT_CERTIFICATE'),
+    'grpc_client_key' => env('OLKOO_PAY_LIVE_GRPC_CLIENT_KEY'),
+    'integration_client' => env('OLKOO_PAY_LIVE_INTEGRATION_CLIENT'),
+    'assertion_secret' => env('OLKOO_PAY_LIVE_ASSERTION_SECRET'),
+    'webhook_enabled' => (bool) env('OLKOO_PAY_LIVE_WEBHOOK_ENABLED', false),
+    'environment_id' => env('OLKOO_PAY_LIVE_ENVIRONMENT_ID'),
+    'business_id' => env('OLKOO_PAY_LIVE_BUSINESS_ID'),
+    'application_id' => env('OLKOO_PAY_LIVE_APPLICATION_ID'),
+    'webhook_key_version' => env('OLKOO_PAY_LIVE_WEBHOOK_KEY_VERSION'),
+    'webhook_secret_base64' => env('OLKOO_PAY_LIVE_WEBHOOK_SECRET_BASE64'),
+];

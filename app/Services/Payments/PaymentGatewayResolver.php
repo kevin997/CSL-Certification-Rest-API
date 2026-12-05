@@ -4,6 +4,7 @@ namespace App\Services\Payments;
 
 use App\Models\PaymentGatewaySetting;
 use App\Models\Transaction;
+use App\Payments\Olkoo\LiveCheckout;
 use App\Services\EnvironmentPaymentConfigService;
 use Illuminate\Support\Collection;
 
@@ -25,7 +26,7 @@ class PaymentGatewayResolver
      */
     public function forId(int|string $id, int $environmentId): ?PaymentGatewaySetting
     {
-        return $this->query($environmentId)->whereKey($id)->first();
+        return $this->usable($this->query($environmentId)->whereKey($id)->first(), $environmentId);
     }
 
     public function forCode(string $code, int $environmentId, bool $activeOnly = true): ?PaymentGatewaySetting
@@ -36,7 +37,7 @@ class PaymentGatewayResolver
             $query->where('status', true);
         }
 
-        return $query->orderByDesc('is_default')->first();
+        return $this->usable($query->orderByDesc('is_default')->first(), $environmentId);
     }
 
     /** @return Collection<int, PaymentGatewaySetting> */
@@ -48,7 +49,18 @@ class PaymentGatewayResolver
             $query->where('status', true);
         }
 
-        return $query->orderBy('sort_order')->get();
+        return $query->orderBy('sort_order')->get()
+            ->filter(fn (PaymentGatewaySetting $row) => $this->usable($row, $environmentId) !== null)->values();
+    }
+
+    private function usable(?PaymentGatewaySetting $setting, int $originalEnvironmentId): ?PaymentGatewaySetting
+    {
+        if ($setting !== null && $setting->code === LiveCheckout::CODE
+            && ! app(LiveCheckout::class)->available($setting, $originalEnvironmentId)) {
+            return null;
+        }
+
+        return $setting;
     }
 
     /** A transaction records the account that accepted its payment. */
@@ -106,6 +118,8 @@ class PaymentGatewayResolver
     {
         // The explicit environment must also work in callbacks and jobs without a session.
         return PaymentGatewaySetting::withoutGlobalScopes()
-            ->where('environment_id', $this->effectiveEnvironmentId($environmentId));
+            ->where(fn ($q) => $q->where(fn ($standard) => $standard->where('environment_id',
+                    $this->effectiveEnvironmentId($environmentId))->where('code', '!=', LiveCheckout::CODE))
+                ->orWhere(fn ($live) => $live->where('environment_id', $environmentId)->where('code', LiveCheckout::CODE)));
     }
 }

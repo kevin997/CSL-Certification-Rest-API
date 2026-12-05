@@ -1,0 +1,29 @@
+name: Olkoo Pay LIVE checkout image rehearsal
+
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - composer.json
+      - composer.lock
+      - 'app/Payments/Olkoo/**'
+      - 'contracts/olkoo-pay/**'
+      - '.github/workflows/olkoo-live-checkout.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the release image without deploying
+        run: docker build --tag kursa-olkoo-pay-rehearsal .
+      - name: Verify native gRPC and generated PHP bindings
+        run: |
+          docker run --rm --network none --entrypoint php kursa-olkoo-pay-rehearsal --ri grpc
+          docker run --rm --network none --entrypoint php kursa-olkoo-pay-rehearsal -r 'require "vendor/autoload.php"; $m = new App\Payments\Olkoo\Contract\LivePaymentStart(["order_id" => "fixture", "currency" => "XAF", "amount_minor" => 100]); if ($m->getAmountMinor() !== 100 || !class_exists(App\Payments\Olkoo\LivePaymentGrpcStub::class)) exit(1);'

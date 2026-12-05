@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package olkoo.pay.merchant.v1;
+option java_package = "com.olkoo.pay.contract.merchant.v1";
+option java_multiple_files = true;
+option php_namespace = "App\\Payments\\Olkoo\\Contract";
+option php_metadata_namespace = "App\\Payments\\Olkoo\\Contract\\Metadata";
+
+// Private mTLS service. A server-side grant resolves the original space, merchant and LIVE app.
+service MerchantLivePayment {
+  rpc Start(LivePaymentStart) returns (LivePaymentStatus);
+  rpc Read(LivePaymentRead) returns (LivePaymentStatus);
+}
+
+message LivePaymentStart {
+  string order_id = 1;
+  string currency = 2;
+  int64 amount_minor = 3;
+  string buyer_consent_reference = 4;
+  string payer_phone_digits = 5;
+}
+message LivePaymentRead {
+  string order_id = 1;
+  // May be empty if the first reply was lost. Lookup is always order-scoped.
+  string deposit_reference = 2;
+}
+message LivePaymentStatus {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    CHECKING = 1;
+    CONFIRMED = 2;
+    REJECTED = 3;
+  }
+  string deposit_reference = 1;
+  State state = 2;
+}
+
+// Link-only mTLS endpoint with its own short-lived signed KURSA assertion and PKCE proof.
+service KursaMerchantConnection {
+  rpc Exchange(LiveLinkExchange) returns (LiveLinkBinding);
+}
+message LiveLinkExchange {
+  string assertion = 1;
+  string code = 2;
+  string verifier = 3;
+}
+message LiveLinkBinding {
+  string channel = 1;
+  string business = 2;
+  string app = 3;
+  bool checkout_ready = 4;
+}

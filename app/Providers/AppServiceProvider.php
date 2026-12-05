@@ -3,6 +3,9 @@
 namespace App\Providers;
 
 use App\Mail\PHPMailerTransport;
+use App\Payments\Olkoo\GrpcLivePaymentClient;
+use App\Payments\Olkoo\LivePaymentClient;
+use App\Payments\Olkoo\MerchantConnectionBridge;
 use App\Models\Environment;
 use App\Models\User;
 use App\Support\Mail\BounceMailbox;
@@ -26,6 +29,9 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->bind(DomainProbe::class, DnsHttpDomainProbe::class);
+        $this->app->bind(GrpcLivePaymentClient::class, fn (): GrpcLivePaymentClient => new GrpcLivePaymentClient((array) config('olkoo-pay-live')));
+        $this->app->bind(LivePaymentClient::class, GrpcLivePaymentClient::class);
+        $this->app->bind(MerchantConnectionBridge::class, GrpcLivePaymentClient::class);
         $this->app->bind(BounceMailbox::class, fn (): BounceMailbox => new ImapBounceMailbox((array) config('mail.bounce_mailbox')));
     }
 
