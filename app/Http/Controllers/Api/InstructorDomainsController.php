@@ -20,6 +20,6 @@ final class InstructorDomainsController
             'primary_verified' => $verified,
             'additional_domains' => array_values(array_filter($space->additional_domains ?? [], 'is_string')),
             'fallback_url' => $verified ? null : TenantUrl::to($space),
-        ]]);
+        ]], 200, ['Cache-Control' => 'private, no-store']);
     }
 }

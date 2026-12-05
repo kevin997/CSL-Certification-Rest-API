@@ -99,6 +99,22 @@ class InstructorRouteAuthorizationTest extends TestCase
             ->assertForbidden()->assertJsonMissingPath('data');
     }
 
+    public function test_unverified_domain_exposes_the_existing_shared_fallback(): void
+    {
+        config(['tenancy.shared_host' => 'app.getkursa.space']);
+        $owner = User::factory()->create(['role' => 'company_teacher']);
+        $academy = $this->academy($owner);
+        $academy->update(['domain_verified_at' => null]);
+
+        $this->actingAs($owner)->withSession(['current_environment_id' => $academy->id])
+            ->getJson('https://'.self::HOST.'/api/instructor/domains')
+            ->assertOk()
+            ->assertHeader('Cache-Control', 'no-store, private')
+            ->assertJsonPath('data.primary_domain', self::HOST)
+            ->assertJsonPath('data.primary_verified', false)
+            ->assertJsonPath('data.fallback_url', 'https://app.getkursa.space/?environment_id='.$academy->id);
+    }
+
     public function test_staff_lookup_cannot_read_a_profile_outside_their_academy(): void
     {
         $owner = User::factory()->create(['role' => 'company_teacher']);
