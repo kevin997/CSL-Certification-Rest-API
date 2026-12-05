@@ -33,6 +33,7 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
     #[\PHPUnit\Framework\Attributes\TestWith([true])]
     public function test_form_checkout_retries_use_one_payment_attempt(bool $loseResponse): void
     {
+        config(['subscription-checkout.signed_in_tiers'=>false]);
         $this->assertSame('sqlite', config('database.default'));
         $this->assertSame(':memory:', config('database.connections.sqlite.database'));
         $this->assertSame(0, Artisan::call('migrate:fresh', ['--force' => true]));
@@ -64,7 +65,7 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         $form->products()->attach($product);
 
         $gateway = PaymentGatewaySetting::withoutGlobalScopes()->forceCreate(['environment_id'=>$e->id,
-            'gateway_name'=>'Fixture Stripe','code'=>'stripe','status'=>true,'is_default'=>true,'mode'=>'sandbox','settings'=>['api_key'=>'sk_test_only','webhook_secret'=>'whsec_fixture']]);
+            'gateway_name'=>'Fixture Stripe','code'=>'stripe','status'=>true,'is_default'=>true,'mode'=>'live','settings'=>['publishable_key'=>'pk_live_fixture','api_key'=>'sk_live_fixture','webhook_secret'=>'whsec_fixture']]);
         $fake = \Mockery::mock(PaymentGatewayInterface::class);
         $fake->shouldReceive('createPayment')->twice()->withArgs(fn (Transaction $payment, array $ignored) =>
             DB::transactionLevel() === 0 && $payment->currency === 'XAF' && bccomp((string) $payment->total_amount, '1000.00', 2) === 0
@@ -113,7 +114,7 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         $this->assertDatabaseHas('transactions', ['id'=>$txn->id, 'transaction_id'=>$txn->transaction_id, 'status'=>'pending']);
 
         $webhook = $base.'/payments/transactions/webhook/stripe/'.$e->id;
-        $receipt = ['id'=>'pi_fixture','object'=>'payment_intent','status'=>'succeeded','currency'=>'xaf',
+        $receipt = ['id'=>'pi_fixture','object'=>'payment_intent','livemode'=>true,'status'=>'succeeded','currency'=>'xaf',
             'metadata'=>['transaction_id'=>(string) $txn->id,'order_id'=>(string) $o->id,'environment_id'=>(string) $e->id]];
         $postReceipt = function (string $eventId, int $amount, ?array $differentReceipt = null) use ($webhook, $receipt) {
             $body = json_encode(['id'=>$eventId,'type'=>'payment_intent.succeeded',
@@ -126,6 +127,7 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
                 'HTTP_STRIPE_SIGNATURE'=>'t='.$timestamp.',v1='.$signature,
             ], $body);
         };
+        $postReceipt('evt_test_mode', 1000, array_merge($receipt, ['livemode'=>false]))->assertOk()->assertJsonPath('status', 'failed');
         $postReceipt('evt_wrong_amount', 100000)->assertOk()->assertJsonPath('status', 'failed');
         $this->assertFalse((new PaidCoursePeriods)->allowsTemplate($e->id,$u->id,$template,$course));
         $postReceipt('evt_correct_amount', 1000)->assertOk()->assertJsonPath('status', 'processed');
@@ -140,6 +142,7 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         $period = DB::table('paid_course_periods')->where('course_id',$course)->first();
         $renew = $base.'/subscription-products/subscriptions/'.$period->product_subscription_id.'/renew';
         $renewal = ['payment_method'=>$gateway->id, 'previous_order_item_id'=>$period->order_item_id];
+        config(["subscription-checkout.stripe_tier_renewals"=>false]);
         $this->postJson($renew, $renewal)->assertConflict()->assertJsonPath('code', 'subscription_plan_renewal_unavailable');
         config(['subscription-checkout.stripe_tier_renewals'=>true]);
         $summary = $base.'/subscription-products/subscriptions/'.$period->product_subscription_id;
