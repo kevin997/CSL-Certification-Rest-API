@@ -3,34 +3,16 @@
 namespace App\Services\Payments;
 
 use App\Models\PaymentGatewaySetting;
+use App\Models\Transaction;
 use App\Services\EnvironmentPaymentConfigService;
 use Illuminate\Support\Collection;
 
-/**
- * The single place a payment gateway is resolved for an environment.
- *
- * Two decisions used to be made independently at ~15 call sites, and most got
- * at least one wrong:
- *
- *  1. WHICH environment owns the gateway. A centralized tenant transacts
- *     through another environment's gateways, so the effective id must be
- *     resolved first.
- *  2. WHETHER to bypass EnvironmentScope. That scope filters on
- *     session('current_environment_id'), which during a storefront request is
- *     the TENANT -- so it hides the very gateway the tenant is meant to use.
- *     A call site that filters correctly on the effective environment but does
- *     not bypass the scope ends up with two mutually exclusive predicates and
- *     resolves nothing.
- *
- * Depending on no session state also makes this correct in a queue job, a
- * console command and a webhook, where the scope is inert and the old code
- * happened to work by accident.
- */
+/** Resolves space-owned checkout gateways and the recorded account for earlier payments. */
 class PaymentGatewayResolver
 {
     public function __construct(private EnvironmentPaymentConfigService $paymentConfig) {}
 
-    /** The environment whose gateways this environment actually transacts through. */
+    /** The environment that owns the gateways available for new payments. */
     public function effectiveEnvironmentId(int $environmentId): int
     {
         return $this->paymentConfig->getEffectiveEnvironmentId($environmentId);
@@ -69,9 +51,60 @@ class PaymentGatewayResolver
         return $query->orderBy('sort_order')->get();
     }
 
+    /** A transaction records the account that accepted its payment. */
+    public function forTransaction(Transaction $transaction): ?PaymentGatewaySetting
+    {
+        if ($transaction->payment_gateway_setting_id) {
+            return PaymentGatewaySetting::withoutGlobalScopes()
+                ->whereKey($transaction->payment_gateway_setting_id)
+                ->first();
+        }
+
+        if (! $transaction->payment_method) {
+            return null;
+        }
+
+        return $this->forLegacyCode($transaction->payment_method, (int) $transaction->environment_id);
+    }
+
+    /** Resolve callbacks already issued before space-owned gateways were required. */
+    public function forLegacyCode(string $code, int $environmentId): ?PaymentGatewaySetting
+    {
+        return PaymentGatewaySetting::withoutGlobalScopes()
+            ->where('environment_id', $this->paymentConfig->getLegacyEffectiveEnvironmentId($environmentId))
+            ->where('code', $code)
+            ->orderByDesc('is_default')
+            ->first();
+    }
+
+    /** @param array<int, string> $references */
+    public function forWebhook(string $code, int $environmentId, array $references, ?int $databaseTransactionId = null): ?PaymentGatewaySetting
+    {
+        if ($references !== [] || $databaseTransactionId !== null) {
+            $transaction = Transaction::withoutGlobalScopes()
+                ->where('environment_id', $environmentId)
+                ->where('payment_method', $code)
+                ->where(function ($query) use ($references, $databaseTransactionId) {
+                    $query->whereIn('transaction_id', $references)
+                        ->orWhereIn('gateway_transaction_id', $references);
+
+                    if ($databaseTransactionId !== null) {
+                        $query->orWhere('id', $databaseTransactionId);
+                    }
+                })
+                ->first();
+
+            if ($transaction) {
+                return $this->forTransaction($transaction);
+            }
+        }
+
+        return $this->forLegacyCode($code, $environmentId);
+    }
+
     private function query(int $environmentId)
     {
-        // withoutGlobalScopes() is the point of this class -- see the note above.
+        // The explicit environment must also work in callbacks and jobs without a session.
         return PaymentGatewaySetting::withoutGlobalScopes()
             ->where('environment_id', $this->effectiveEnvironmentId($environmentId));
     }

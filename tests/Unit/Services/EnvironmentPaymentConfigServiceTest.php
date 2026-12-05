@@ -111,7 +111,7 @@ class EnvironmentPaymentConfigServiceTest extends TestCase
     }
 
     /** @test */
-    public function it_can_enable_centralized_payments()
+    public function it_refuses_to_enable_centralized_payments()
     {
         $environment = Environment::factory()->create();
         EnvironmentPaymentConfig::factory()->create([
@@ -121,10 +121,10 @@ class EnvironmentPaymentConfigServiceTest extends TestCase
 
         $result = $this->service->enableCentralizedPayments($environment->id);
 
-        $this->assertTrue($result);
+        $this->assertFalse($result);
 
         $config = EnvironmentPaymentConfig::where('environment_id', $environment->id)->first();
-        $this->assertTrue($config->use_centralized_gateways);
+        $this->assertFalse($config->use_centralized_gateways);
     }
 
     /** @test */

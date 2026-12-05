@@ -152,6 +152,8 @@ class PaymentService
 
                 $this->currentGateway = $gateway['gateway'];
 
+                $existingTransaction->update(['payment_gateway_setting_id' => $gateway['settings']->id]);
+
                 // Create the payment with the gateway using existing transaction
                 $response = $this->currentGateway->createPayment($existingTransaction, $paymentData);
 
@@ -247,6 +249,8 @@ class PaymentService
             }
 
             $this->currentGateway = $gateway['gateway'];
+
+            $transaction->update(['payment_gateway_setting_id' => $gateway['settings']->id]);
 
             // Create the payment with the gateway
             $response = $this->currentGateway->createPayment($transaction, $paymentData);
@@ -366,17 +370,8 @@ class PaymentService
             $environmentId = session('current_environment_id');
         }
 
-        // The environment-owned gateway, resolved against the effective
-        // environment and free of EnvironmentScope. The query this replaced
-        // filtered on the effective environment while the scope filtered on the
-        // session environment -- for a centralized tenant those are different,
-        // so the two predicates were mutually exclusive and matched nothing.
-        $settings = $environmentId === null
-            ? null
-            : app(PaymentGatewayResolver::class)->forCode($gatewayCode, (int) $environmentId, false);
-
-        if ($settings) {
-            return $settings;
+        if ($environmentId !== null) {
+            return app(PaymentGatewayResolver::class)->forCode($gatewayCode, (int) $environmentId);
         }
 
         // Platform gateways (environment_id IS NULL) came from the orWhereNull
@@ -500,29 +495,83 @@ class PaymentService
     protected function processGatewayPayment(Order $order, string $gatewayCode, array $paymentData): array
     {
 
-        $environmentId = session('current_environment_id');
-
-        // Get effective environment ID (routes to the centralized environment if enabled)
-        $effectiveEnvironmentId = $this->environmentPaymentConfigService->getEffectiveEnvironmentId($environmentId);
-
-        if ($effectiveEnvironmentId !== $environmentId) {
-            Log::info('Using centralized payment gateway', [
-                'original_environment_id' => $environmentId,
-                'effective_environment_id' => $effectiveEnvironmentId,
-                'order_id' => $order->id,
-            ]);
-        }
+        $environmentId = (int) (session('current_environment_id') ?? $order->environment_id);
 
         Log::info('Processing payment for order '.$order->id.' using '.$gatewayCode);
         try {
-            // Get the payment gateway settings using effective environment ID
-            // Resolved rather than queried: the explicit effective-environment
-            // filter here was ANDed with EnvironmentScope's session-environment
-            // filter, so for a centralized tenant it could never match.
-            // Falls back to the order's environment: there is no session in a
-            // queue job or console run, and the order carries the same tenant.
-            $gatewaySettings = app(PaymentGatewayResolver::class)
-                ->forCode($gatewayCode, (int) ($environmentId ?? $order->environment_id));
+            $resolver = app(PaymentGatewayResolver::class);
+            $gatewaySettings = $resolver->forCode($gatewayCode, $environmentId);
+            $existingTransaction = Transaction::where('order_id', $order->id)
+                ->whereIn('status', ['pending', 'failed', 'processing', 'cancelled'])
+                ->orderByDesc('id')
+                ->first();
+            $recordedSettings = $existingTransaction ? $resolver->forTransaction($existingTransaction) : null;
+            $accountChanged = $existingTransaction && (
+                ! $gatewaySettings
+                || ! $recordedSettings
+                || $recordedSettings->id !== $gatewaySettings->id
+                || $existingTransaction->payment_method !== $gatewayCode
+            );
+
+            if ($existingTransaction && in_array($existingTransaction->payment_method, ['taramoney', 'paypal'], true)) {
+                try {
+                    $recordedGateway = $recordedSettings
+                        ? $this->gatewayFactory->create($existingTransaction->payment_method, $recordedSettings)
+                        : null;
+                    $reference = $existingTransaction->payment_method === 'paypal'
+                        ? ($existingTransaction->gateway_transaction_id ?: $existingTransaction->transaction_id)
+                        : $existingTransaction->transaction_id;
+                    $verified = $recordedGateway?->verifyPayment($reference) ?? [];
+
+                    if (($verified['verified'] ?? false) === true
+                        && in_array(strtolower((string) ($verified['status'] ?? '')), ['success', 'completed', 'succeeded', 'paid'], true)) {
+                        app(WebhookProcessor::class)->settle(
+                            $existingTransaction,
+                            'completed',
+                            (string) ($verified['status'] ?? 'completed'),
+                            $verified,
+                            'Verified on checkout re-open',
+                            [
+                                'gateway' => $existingTransaction->payment_method,
+                                'signature_valid' => true,
+                                'gateway_environment_id' => $recordedSettings->environment_id,
+                                'event_type' => 's2s-verified-checkout-reopen',
+                            ]
+                        );
+                        $existingTransaction->refresh();
+
+                        return [
+                            'success' => $existingTransaction->status === Transaction::STATUS_COMPLETED,
+                            'message' => $existingTransaction->status === Transaction::STATUS_COMPLETED
+                                ? 'Payment already confirmed'
+                                : 'Payment verification requires reconciliation.',
+                            'transaction' => $existingTransaction,
+                            'payment_type' => $existingTransaction->payment_method,
+                            'already_paid' => $existingTransaction->status === Transaction::STATUS_COMPLETED,
+                        ];
+                    }
+
+                    if ($accountChanged && (($verified['success'] ?? false) !== true || ($verified['status'] ?? 'unknown') === 'unknown')) {
+                        return [
+                            'success' => false,
+                            'message' => 'The earlier payment could not be verified. Check its status before starting another payment.',
+                        ];
+                    }
+                } catch (\Throwable $e) {
+                    Log::warning('Provider verification on checkout re-open failed', [
+                        'order_id' => $order->id,
+                        'gateway' => $existingTransaction->payment_method,
+                        'error' => $e->getMessage(),
+                    ]);
+
+                    if ($accountChanged) {
+                        return [
+                            'success' => false,
+                            'message' => 'The earlier payment could not be verified. Check its status before starting another payment.',
+                        ];
+                    }
+                }
+            }
 
             if (! $gatewaySettings) {
                 return [
@@ -533,76 +582,21 @@ class PaymentService
 
             $environment = Environment::find($environmentId);
 
-            // Check if a transaction already exists for this order
-            $existingTransaction = Transaction::where('order_id', $order->id)
-                ->whereIn('status', ['pending', 'failed', 'processing', 'cancelled'])
-                ->first();
+            // Keep the earlier transaction addressable by its provider callbacks.
+            // A new account gets a separate attempt and cannot reuse its payment link.
+            if ($accountChanged) {
+                $existingTransaction = null;
+            }
 
             if ($existingTransaction) {
-                Log::info('Found existing transaction for order', [
-                    'order_id' => $order->id,
-                    'transaction_id' => $existingTransaction->transaction_id,
-                ]);
-
-                // Initialize the payment gateway with environment-specific settings
                 $gateway = $this->initializeGateway($gatewayCode, $environment->name);
                 if (! $gateway['success']) {
                     return $gateway;
                 }
-
                 $this->currentGateway = $gateway['gateway'];
 
-                // A learner can reopen the checkout link (duplicate WhatsApp,
-                // browser back/refresh). Before creating another provider
-                // product, check whether the payment they already started was
-                // actually captured. Rotating transaction_id here used to orphan
-                // a paid Tara product and leave the order pending forever.
-                if (in_array($gatewayCode, ['taramoney', 'paypal'], true)) {
-                    try {
-                        $verified = $this->currentGateway->verifyPayment($existingTransaction->transaction_id);
-                        if (($verified['verified'] ?? false) === true
-                            && in_array(strtolower((string) ($verified['status'] ?? '')), ['success', 'completed', 'succeeded', 'paid'], true)) {
-                            app(WebhookProcessor::class)->settle(
-                                $existingTransaction,
-                                'completed',
-                                (string) ($verified['status'] ?? 'completed'),
-                                $verified,
-                                'Verified on checkout re-open',
-                                [
-                                    'gateway' => $gatewayCode,
-                                    'signature_valid' => true,
-                                    'gateway_environment_id' => $gatewaySettings->environment_id,
-                                    'event_type' => 's2s-verified-checkout-reopen',
-                                ]
-                            );
-                            $existingTransaction->refresh();
-
-                            return [
-                                'success' => true,
-                                'message' => 'Payment already confirmed',
-                                'transaction' => $existingTransaction,
-                                'payment_type' => $gatewayCode,
-                                'already_paid' => true,
-                            ];
-                        }
-                    } catch (\Throwable $e) {
-                        Log::warning('Provider verification on checkout re-open failed', [
-                            'order_id' => $order->id,
-                            'gateway' => $gatewayCode,
-                            'error' => $e->getMessage(),
-                        ]);
-                    }
-                }
-
-                // The learner already has a live payment link — return it
-                // instead of minting a second provider product.
                 $reusable = $this->reusablePaymentLinks($existingTransaction);
                 if ($reusable !== null) {
-                    Log::info('Reusing existing payment link instead of creating a new one', [
-                        'order_id' => $order->id,
-                        'transaction_id' => $existingTransaction->transaction_id,
-                    ]);
-
                     return array_merge([
                         'success' => true,
                         'message' => 'Existing payment link reused',
@@ -612,16 +606,13 @@ class PaymentService
                     ], $reusable);
                 }
 
-                // No reusable link: start a fresh attempt, but keep the
-                // transaction row identity stable for reconciliation.
                 $existingTransaction->update([
                     'transaction_id' => 'TXN_'.Str::uuid(),
                     'payment_method' => $gatewayCode,
                     'environment_id' => $environmentId,
+                    'payment_gateway_setting_id' => $gatewaySettings->id,
                     'status' => 'pending',
                 ]);
-
-                // Create the payment with the gateway using existing transaction
                 $response = $this->currentGateway->createPayment($existingTransaction, $paymentData);
 
                 if (! $response['success']) {
@@ -723,6 +714,7 @@ class PaymentService
             }
 
             $this->currentGateway = $gateway['gateway'];
+            $transaction->update(['payment_gateway_setting_id' => $gateway['settings']->id]);
 
             // Create the payment with the gateway
             $paymentResponse = $this->currentGateway->createPayment($transaction, $paymentData);
@@ -900,7 +892,7 @@ class PaymentService
                     ->whereKey($transaction->payment_gateway_setting_id)
                     ->first()
                 : app(PaymentGatewayResolver::class)
-                    ->forId($transaction->payment_gateway_setting_id, (int) $transaction->environment_id);
+                    ->forTransaction($transaction);
 
             if (! $gatewaySettings) {
                 // Fall back to legacy verification method
