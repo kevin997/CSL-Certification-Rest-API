@@ -13,6 +13,7 @@ use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Services\Commission\CommissionService;
+use App\Services\PaymentGateways\FlutterwaveSpaceCheckout;
 use App\Services\PaymentGateways\PaymentGatewayFactory;
 use App\Services\PaymentGateways\PaymentGatewayInterface;
 use App\Services\Payments\PaymentGatewayResolver;
@@ -120,6 +121,13 @@ class PaymentService
                     'success' => false,
                     'message' => 'Order not found',
                 ];
+            }
+
+            if ($paymentMethod === 'flutterwave') {
+                return app(FlutterwaveSpaceCheckout::class)->start((int)$environmentId,(int)$order->id,$pinnedGatewayId);
+            }
+            if (FlutterwaveSpaceCheckout::hasOpenAttempt((int)$order->id)) {
+                return ['success'=>false,'message'=>'Reconcile the pending Flutterwave payment before choosing another gateway.'];
             }
 
             $tierTerms = null;
@@ -458,6 +466,13 @@ class PaymentService
                 'success' => false,
                 'message' => 'Order is already paid',
             ];
+        }
+
+        if (($paymentData['payment_method'] ?? null) === 'flutterwave') {
+            return app(FlutterwaveSpaceCheckout::class)->start((int)session('current_environment_id'),(int)$order->id);
+        }
+        if (FlutterwaveSpaceCheckout::hasOpenAttempt((int)$order->id)) {
+            return ['success'=>false,'message'=>'Reconcile the pending Flutterwave payment before choosing another gateway.'];
         }
 
         // Validate payment method

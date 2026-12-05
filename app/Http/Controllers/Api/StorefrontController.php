@@ -1552,6 +1552,7 @@ class StorefrontController extends Controller
 
         // create an array of gateways we don't fetch
         $excludeGateways = ['lygos'];
+        if ((int)$targetEnvironmentId !== (int)$environment->id) $excludeGateways[] = 'flutterwave';
 
         // Get active payment gateways for this environment
         // Use withoutGlobalScopes() to bypass EnvironmentScope when fetching centralized gateways
