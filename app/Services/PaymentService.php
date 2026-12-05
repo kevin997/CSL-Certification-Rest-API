@@ -136,10 +136,9 @@ class PaymentService
                 ->first();
 
             if ($existingTransaction) {
-                if ($tierTerms !== null && ! \App\Services\Subscriptions\SubscriptionChargeTerms::matches(
-                    $tierTerms, $existingTransaction->total_amount, (string) $existingTransaction->currency,
-                )) {
-                    return ['success' => false, 'code' => 'tier_quote_mismatch', 'message' => 'The charge does not match the selected subscription plan.'];
+                if ($tierTerms !== null) {
+                    return ['success' => false, 'code' => 'payment_status_unverified',
+                        'message' => 'Reconcile the existing subscription payment before retrying.'];
                 }
                 Log::info('Found existing transaction for order', [
                     'order_id' => $order->id,
@@ -418,6 +417,11 @@ class PaymentService
                 'success' => false,
                 'message' => 'Order not found',
             ];
+        }
+
+        if ($order->hasSubscriptionTier()) {
+            return ['success' => false, 'code' => 'payment_status_unverified',
+                'message' => 'Reconcile the existing subscription payment before retrying.'];
         }
 
         // Check if order is already paid
@@ -901,6 +905,14 @@ class PaymentService
                 'success' => false,
                 'message' => 'Transaction not found',
             ];
+        }
+
+        // The legacy gateway verification contract does not require an
+        // authenticated receipt or verify its amount and currency.
+        if (Order::withoutGlobalScopes()->where('environment_id', $transaction->environment_id)
+            ->whereKey($transaction->order_id)->first()?->hasSubscriptionTier()) {
+            return ['success' => false, 'code' => 'payment_status_unverified',
+                'message' => 'This subscription requires a verified provider receipt.'];
         }
 
         try {

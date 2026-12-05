@@ -293,6 +293,20 @@ class SubscriptionProductController extends Controller
             $terms = null;
             $intent = null;
             if ($tierRequested) {
+                // Serialize first attempts, including classic checkout and independent form intents.
+                DB::table('users')->where('id', $user->id)->lockForUpdate()->first(['id']);
+                $existing = Order::query()->where('environment_id', $environment->id)
+                    ->where('user_id', $user->id)->where('type', Order::TYPE_SUBSCRIPTION_PRODUCT)
+                    ->whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSING])
+                    ->whereHas('items', fn ($q) => $q->where('product_id', $productsInput[0]['id'])
+                        ->whereNotNull('course_product_plan_id'))->first();
+                if ($existing !== null) {
+                    DB::rollBack();
+
+                    return response()->json(['success' => false, 'code' => 'payment_status_unverified',
+                        'message' => 'Check the existing subscription order before retrying.',
+                        'data' => ['order_id' => $existing->id]], 409);
+                }
                 abort_unless(app(\App\Services\Learner\SubscriptionContentEligibility::class)
                     ->supportsPlainTextCourseProduct((int) $environment->id, (int) $productsInput[0]['id']),
                     409, 'This course cannot yet be protected by a subscription.');
@@ -376,6 +390,12 @@ class SubscriptionProductController extends Controller
                 ], 400);
             }
 
+            if ($terms !== null) {
+                // The provider can accept a payment even if its response is lost.
+                // Keep the order and form intent committed before contacting it.
+                DB::commit();
+            }
+
             $paymentService = $this->makePaymentService();
             $paymentResult = $paymentService->createPayment(
                 $order->id,
@@ -386,8 +406,6 @@ class SubscriptionProductController extends Controller
 
             if ($terms !== null && ! ($paymentResult['success'] ?? false)) {
                 if (($paymentResult['code'] ?? null) === 'tier_quote_mismatch') {
-                    DB::rollBack();
-
                     return response()->json(['success' => false, 'code' => 'tier_quote_mismatch',
                         'message' => 'The charge does not match the selected subscription plan.'], 409);
                 }
@@ -395,8 +413,6 @@ class SubscriptionProductController extends Controller
                 // The provider may have accepted an attempt before a failure or
                 // timeout. Keep the existing order for reconciliation, do not
                 // claim success, notify, or invite an automatic new attempt.
-                DB::commit();
-
                 return response()->json(['success' => false, 'code' => 'payment_status_unverified',
                     'message' => 'We could not verify whether payment started. Check the existing order before retrying.',
                     'data' => ['order_id' => $order->id]], 409);
@@ -409,7 +425,9 @@ class SubscriptionProductController extends Controller
             ];
             $responseData = array_merge($responseData, $this->buildPaymentResponseData($paymentResult));
 
-            DB::commit();
+            if ($terms === null) {
+                DB::commit();
+            }
 
             // Dispatch OrderCreated notification
             try {
@@ -718,6 +736,11 @@ class SubscriptionProductController extends Controller
                 'success' => false,
                 'message' => 'This order is not a subscription product order',
             ], 400);
+        }
+
+        if ($order->hasSubscriptionTier()) {
+            return response()->json(['success' => false, 'code' => 'payment_status_unverified',
+                'message' => 'Reconcile the existing subscription payment before retrying.'], 409);
         }
 
         if ($order->status !== Order::STATUS_PENDING) {

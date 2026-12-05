@@ -31,7 +31,9 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_an_authenticated_form_keeps_its_plan_through_one_mocked_payment_and_paid_period(): void
+    #[\PHPUnit\Framework\Attributes\TestWith([false])]
+    #[\PHPUnit\Framework\Attributes\TestWith([true])]
+    public function test_form_checkout_retries_use_one_payment_attempt(bool $loseResponse): void
     {
         $this->assertSame('sqlite', config('database.default'));
         $this->assertSame(':memory:', config('database.connections.sqlite.database'));
@@ -67,8 +69,8 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
             'gateway_name'=>'Fixture Stripe','code'=>'stripe','status'=>true,'is_default'=>true,'mode'=>'sandbox','settings'=>[]]);
         $fake = \Mockery::mock(PaymentGatewayInterface::class);
         $fake->shouldReceive('createPayment')->once()->withArgs(fn (Transaction $payment, array $ignored) =>
-            $payment->currency === 'XAF' && bccomp((string) $payment->total_amount, '1000.00', 2) === 0
-        )->andReturn(['success'=>true,'type'=>'client_secret','value'=>'synthetic-payment-reference','publishable_key'=>'synthetic-only']);
+            DB::transactionLevel() === 0 && $payment->currency === 'XAF' && bccomp((string) $payment->total_amount, '1000.00', 2) === 0
+        )->andReturn($loseResponse ? ['success'=>false,'message'=>'Synthetic gateway timeout'] : ['success'=>true,'type'=>'client_secret','value'=>'synthetic-payment-reference','publishable_key'=>'synthetic-only']);
         PaymentGatewayFactory::fake('stripe', $fake);
 
         $commission = \Mockery::mock(CommissionService::class);
@@ -89,13 +91,28 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         $body = ['email'=>$u->email,'name'=>'Fixture Student','products'=>[['id'=>$product,'quantity'=>1,'subscription_plan_id'=>$plan]],
             'payment_method'=>$gateway->id,'billing_address'=>'Fixture address','billing_city'=>'Douala','billing_state'=>'LT','billing_country'=>'CM',
             'subscription_intent_id'=>$intent];
-        $paid = $this->postJson($base.'/subscription-products/'.$e->id.'/subscribe', $body)->assertOk();
-        $orderId = $paid->json('data.order.id');
+        $checkout = $base.'/subscription-products/'.$e->id.'/subscribe';
+        $paid = $this->postJson($checkout, $body);
+        if ($loseResponse) {
+            $paid->assertConflict()->assertJsonPath('code', 'payment_status_unverified');
+        } else {
+            $paid->assertOk();
+        }
+        $orderId = $paid->json($loseResponse ? 'data.order_id' : 'data.order.id');
+        $this->postJson($checkout, $body)->assertConflict()->assertJsonPath('data.order_id', $orderId);
+        unset($body['subscription_intent_id']);
+        $this->postJson($checkout, $body)->assertConflict()->assertJsonPath('data.order_id', $orderId);
         $this->assertDatabaseCount('orders', 1);
         $o = Order::withoutGlobalScopes()->findOrFail($orderId);
         $this->assertDatabaseHas('sales_form_submissions', ['id'=>$o->sales_form_submission_id,'sales_form_id'=>$form->id,'status'=>'pending']);
         $this->assertDatabaseHas('order_items', ['order_id'=>$o->id,'course_product_plan_id'=>$plan,'total'=>1000]);
         $this->assertFalse((new PaidCoursePeriods)->allowsTemplate($e->id,$u->id,$template,$course));
+
+        $txn = Transaction::query()->where('order_id', $o->id)->firstOrFail();
+        $this->postJson($base.'/subscription-products/orders/'.$o->id.'/continue-payment', [
+            'payment_method' => (string) $gateway->id,
+        ])->assertConflict()->assertJsonPath('code', 'payment_status_unverified');
+        $this->assertDatabaseHas('transactions', ['id'=>$txn->id, 'transaction_id'=>$txn->transaction_id, 'status'=>'pending']);
 
         DB::table('transactions')->where('order_id',$o->id)->update(['status'=>'completed','verified_at'=>now(),'paid_at'=>now(),'gateway_transaction_id'=>'fixture-receipt']);
         (new ProcessOrderItems)->handle(new OrderCompleted($o));
