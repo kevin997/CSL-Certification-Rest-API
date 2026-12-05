@@ -1,0 +1,109 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Events\OrderCompleted;
+use App\Events\UserCreatedDuringCheckout;
+use App\Listeners\ProcessOrderItems;
+use App\Models\Environment;
+use App\Models\Order;
+use App\Models\PaymentGatewaySetting;
+use App\Models\SalesForm;
+use App\Models\Transaction;
+use App\Models\User;
+use App\Services\Commission\CommissionService;
+use App\Services\Learner\PaidCoursePeriods;
+use App\Services\PaymentGateways\PaymentGatewayFactory;
+use App\Services\PaymentGateways\PaymentGatewayInterface;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Notification;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+final class SubscriptionFormPaymentJourneyTest extends TestCase
+{
+    protected function tearDown(): void
+    {
+        PaymentGatewayFactory::clearFakes();
+        parent::tearDown();
+    }
+
+    public function test_an_authenticated_form_keeps_its_plan_through_one_mocked_payment_and_paid_period(): void
+    {
+        $this->assertSame('sqlite', config('database.default'));
+        $this->assertSame(':memory:', config('database.connections.sqlite.database'));
+        $this->assertSame(0, Artisan::call('migrate:fresh', ['--force' => true]));
+        Http::preventStrayRequests();
+        Notification::fake();
+        Event::fake([UserCreatedDuringCheckout::class]);
+
+        $host = 'subscription-fixture.csl-brands.com';
+        $e = Environment::factory()->create(['primary_domain' => $host, 'domain_verified_at' => now(), 'is_active' => true]);
+        $u = User::factory()->create();
+        $teacher = User::factory()->create();
+        DB::table('environment_user')->insert(['environment_id'=>$e->id,'user_id'=>$u->id,'role'=>'learner']);
+        $this->withSession(['current_environment_id' => $e->id]);
+        Sanctum::actingAs($u);
+
+        $template = DB::table('templates')->insertGetId(['environment_id'=>$e->id,'created_by'=>$teacher->id,'title'=>'Fixture']);
+        $course = DB::table('courses')->insertGetId(['environment_id'=>$e->id,'template_id'=>$template,'title'=>'Fixture course','created_by'=>$teacher->id]);
+        $block = DB::table('blocks')->insertGetId(['template_id'=>$template,'title'=>'Fixture block','created_by'=>$teacher->id]);
+        $activity = DB::table('activities')->insertGetId(['title'=>'Fixture activity','type'=>'text','created_by'=>$teacher->id,'block_id'=>$block]);
+        DB::table('text_contents')->insert(['activity_id'=>$activity,'title'=>'Fixture text','format'=>'plain','content'=>'Protected lesson text.','created_by'=>$teacher->id]);
+
+        $product = DB::table('products')->insertGetId(['environment_id'=>$e->id,'created_by'=>$teacher->id,'name'=>'Fixture subscription',
+            'slug'=>'fixture-subscription','price'=>2000,'currency'=>'XAF','status'=>'active','is_subscription'=>1,
+            'subscription_interval'=>'monthly','subscription_interval_count'=>1]);
+        DB::table('product_courses')->insert(['product_id'=>$product,'course_id'=>$course]);
+        $plan = DB::table('course_product_plans')->insertGetId(['product_id'=>$product,'name'=>'Annual',
+            'price'=>1000,'currency'=>'XAF','interval'=>'yearly','interval_count'=>1,'features'=>'[]','active'=>true]);
+        $form = SalesForm::create(['environment_id'=>$e->id,'created_by'=>$teacher->id,'title'=>'Fixture form','slug'=>'fixture-form','status'=>'published']);
+        $form->products()->attach($product);
+
+        $gateway = PaymentGatewaySetting::withoutGlobalScopes()->forceCreate(['environment_id'=>$e->id,
+            'gateway_name'=>'Fixture Stripe','code'=>'stripe','status'=>true,'is_default'=>true,'mode'=>'sandbox','settings'=>[]]);
+        $fake = \Mockery::mock(PaymentGatewayInterface::class);
+        $fake->shouldReceive('createPayment')->once()->withArgs(fn (Transaction $payment, array $ignored) =>
+            $payment->currency === 'XAF' && bccomp((string) $payment->total_amount, '1000.00', 2) === 0
+        )->andReturn(['success'=>true,'type'=>'client_secret','value'=>'synthetic-payment-reference','publishable_key'=>'synthetic-only']);
+        PaymentGatewayFactory::fake('stripe', $fake);
+
+        $commission = \Mockery::mock(CommissionService::class);
+        $commission->shouldReceive('calculateTransactionAmountsWithCommissionIncluded')->andReturn([
+            'fee_amount'=>0,'tax_zone'=>null,'tax_rate'=>0,'tax_amount'=>0,'total_amount'=>'1000.00',
+        ]);
+        $this->instance(CommissionService::class, $commission);
+
+        $base = 'https://'.$host.'/api';
+        $formFields = ['email'=>$u->email,'name'=>'Fixture Student','answers'=>['fixture'=>'Synthetic answer'], 'subscription_plan_id'=>$plan];
+        $this->postJson($base.'/sales-forms/public/fixture-form/submit', $formFields)->assertConflict();
+        config(['subscription-checkout.signed_in_tiers'=>true]);
+        $intent = $this->postJson($base.'/sales-forms/public/fixture-form/submit', $formFields)
+            ->assertCreated()->json('data.subscription_intent_id');
+        $this->assertIsString($intent);
+        $this->assertDatabaseCount('orders', 0);
+
+        $body = ['email'=>$u->email,'name'=>'Fixture Student','products'=>[['id'=>$product,'quantity'=>1,'subscription_plan_id'=>$plan]],
+            'payment_method'=>$gateway->id,'billing_address'=>'Fixture address','billing_city'=>'Douala','billing_state'=>'LT','billing_country'=>'CM',
+            'subscription_intent_id'=>$intent];
+        $paid = $this->postJson($base.'/subscription-products/'.$e->id.'/subscribe', $body)->assertOk();
+        $orderId = $paid->json('data.order.id');
+        $this->assertDatabaseCount('orders', 1);
+        $o = Order::withoutGlobalScopes()->findOrFail($orderId);
+        $this->assertDatabaseHas('sales_form_submissions', ['id'=>$o->sales_form_submission_id,'sales_form_id'=>$form->id,'status'=>'pending']);
+        $this->assertDatabaseHas('order_items', ['order_id'=>$o->id,'course_product_plan_id'=>$plan,'total'=>1000]);
+        $this->assertFalse((new PaidCoursePeriods)->allowsTemplate($e->id,$u->id,$template,$course));
+
+        DB::table('transactions')->where('order_id',$o->id)->update(['status'=>'completed','verified_at'=>now(),'paid_at'=>now(),'gateway_transaction_id'=>'fixture-receipt']);
+        (new ProcessOrderItems)->handle(new OrderCompleted($o));
+        $this->assertDatabaseHas('sales_form_submissions', ['id'=>$o->sales_form_submission_id,'status'=>'completed']);
+        $this->assertTrue((new PaidCoursePeriods)->allowsTemplate($e->id,$u->id,$template,$course));
+        $expires = DB::table('paid_course_periods')->where('course_id',$course)->value('ends_at');
+        $this->travelTo(\Illuminate\Support\Carbon::parse($expires));
+        $this->assertFalse((new PaidCoursePeriods)->allowsTemplate($e->id,$u->id,$template,$course));
+        $this->travelBack();
+    }
+}
