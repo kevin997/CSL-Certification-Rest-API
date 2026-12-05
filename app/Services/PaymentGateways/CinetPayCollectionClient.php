@@ -26,6 +26,12 @@ final class CinetPayCollectionClient
         $this->checkoutHost = $live ? 'secure.cinetpay.co' : 'secure.cinetpay.net';
     }
 
+    /** For the sealed server-side binding only. A rotated account must not verify an older checkout. */
+    public function credentialVersion(): string
+    {
+        return hash('sha256', json_encode([$this->api, $this->apiKey, $this->apiPassword], JSON_THROW_ON_ERROR));
+    }
+
     private function request(): PendingRequest
     {
         return $this->http->asJson()->acceptJson()->withoutRedirecting()->connectTimeout(4)->timeout(12);
@@ -82,7 +88,7 @@ final class CinetPayCollectionClient
     }
 
     /** $session must be the immutable stored result of initialize() for this exact order, tenant and amount. */
-    public function confirmsPayment(array $session, array $notification): bool
+    public function confirmsPayment(array $session, array $notification, ?int $expectedXaf = null): bool
     {
         foreach (['transaction_id','merchant_transaction_id','notify_token'] as $field) {
             if (!is_string($session[$field] ?? null) || $session[$field] === '' || !is_string($notification[$field] ?? null)
@@ -94,6 +100,15 @@ final class CinetPayCollectionClient
             return false;
         }
         $response = $this->authenticated()->get($this->api.'/v1/payment/'.rawurlencode($session['payment_token']));
+        // The v1 status contract does not guarantee these fields. Never ignore a
+        // contradictory amount or currency if the provider does supply one.
+        $body = $response->json();
+        if (!is_array($body) || ($expectedXaf !== null && (
+            (array_key_exists('amount', $body) && !in_array($body['amount'], [$expectedXaf, (string) $expectedXaf], true)) ||
+            (array_key_exists('currency', $body) && $body['currency'] !== 'XAF')
+        ))) {
+            return false;
+        }
         return $response->successful() && in_array($response->json('code'), [100, '100'], true) && $response->json('status') === 'SUCCESS'
             && $response->json('merchant_transaction_id') === $session['merchant_transaction_id']
             && $response->json('transaction_id') === $session['transaction_id'];
