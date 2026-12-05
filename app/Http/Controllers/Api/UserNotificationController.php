@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\UserNotification;
+use App\Support\Tenancy\EnvironmentResolver;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use App\Events\EnvironmentNotification;
@@ -116,6 +117,12 @@ class UserNotificationController extends Controller
      */
     public function testBroadcast(Request $request)
     {
+        abort_unless(app()->environment('local', 'testing'), 404);
+        $context = $request->attributes->get(EnvironmentResolver::REQUEST_ATTRIBUTE);
+        $space = (int) $context?->environment?->id;
+        abort_unless($space > 0 && (int) $request->input('environment_id') === $space
+            && $request->user()?->isStaffIn($space), 404);
+
         $validator = Validator::make($request->all(), [
             'environment_id' => ['required', 'integer'],
             'user_id' => ['nullable', 'integer'],
@@ -133,7 +140,7 @@ class UserNotificationController extends Controller
         }
 
         $envId = (int) $request->input('environment_id');
-        $targetUserId = (int) ($request->input('user_id') ?? Auth::id());
+        $targetUserId = (int) Auth::id();
         $type = (string) $request->input('type', 'info');
         $title = (string) $request->input('title', 'Test Notification');
         $message = (string) $request->input('message', 'This is a test environment-scoped notification');
