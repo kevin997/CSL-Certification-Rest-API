@@ -8,7 +8,8 @@ final class ManagedDnsPlan
     public static function inspect(string $host, int $space, array $assignment, iterable $owners, callable $readZone): string
     {
         if (!preg_match('/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.getkursa\.space$/D', $host, $m)
-            || in_array($m[1], ['www','app','api','manager','admin','mail','support','marketplace','accounts'], true)) {
+            || ! TenantDomain::isValidLabel($m[1]) || TenantDomain::isReservedLabel($m[1])
+            || in_array($m[1], ['support', 'accounts'], true)) {
             return 'hold: not a managed space hostname';
         }
         $ids = [];

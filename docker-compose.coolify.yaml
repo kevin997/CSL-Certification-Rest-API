@@ -24,6 +24,9 @@ services:
     restart: unless-stopped
     environment:
       CONTAINER_ROLE: app
+      # Operator-only, read-only DNS preflight. Both values default to unset.
+      KURSA_HOSTINGER_DNS_READ_TOKEN: ${KURSA_HOSTINGER_DNS_READ_TOKEN:-}
+      KURSA_VERIFIED_VERCEL_ASSIGNMENTS: ${KURSA_VERIFIED_VERCEL_ASSIGNMENTS:-}
       TARA_PAYOUTS_EXECUTION_ENABLED: ${TARA_PAYOUTS_EXECUTION_ENABLED:-false}
       KURSA_MANUAL_SUBSCRIPTION_CHECKOUT: ${KURSA_MANUAL_SUBSCRIPTION_CHECKOUT:-true}
       # Keep licence gates active on redeploy; explicit environment values can override.
