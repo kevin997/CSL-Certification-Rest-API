@@ -92,6 +92,7 @@ class VercelDomainAttachmentWorkerTest extends TestCase
             $t->id();
             $t->string('primary_domain')->nullable();
             $t->json('additional_domains')->nullable();
+            $t->boolean('is_active')->default(true);
             $t->softDeletes();
         });
         (require database_path('migrations/2026_12_06_001000_create_domain_attachment_requests.php'))->up();

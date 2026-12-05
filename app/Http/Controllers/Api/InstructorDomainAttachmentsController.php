@@ -35,7 +35,7 @@ final class InstructorDomainAttachmentsController
         $space = $this->space($request);
 
         return response()->json(['data' => DomainAttachmentRequest::where('environment_id', $space->id)
-            ->orderBy('hostname')->get()->map(self::present(...))->values()]);
+            ->orderBy('hostname')->get()->map(self::present(...))->values()])->header('Cache-Control', 'private, no-store');
     }
 
     public function store(Request $request): JsonResponse
@@ -58,7 +58,7 @@ final class InstructorDomainAttachmentsController
             $item = $existing ?? DomainAttachmentRequest::query()->createOrFirst(['hostname' => $host], ['environment_id' => $space->id]);
             abort_if((int) $item->environment_id !== (int) $space->id, 409, 'Domain unavailable.');
 
-            return response()->json(['data' => self::present($item)], $item->wasRecentlyCreated ? 201 : 200);
+            return response()->json(['data' => self::present($item)], $item->wasRecentlyCreated ? 201 : 200)->header('Cache-Control', 'private, no-store');
         }, 3);
     }
 }

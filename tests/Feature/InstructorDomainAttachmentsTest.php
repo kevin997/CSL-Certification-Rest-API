@@ -69,4 +69,20 @@ class InstructorDomainAttachmentsTest extends TestCase
         }
         $this->assertDatabaseCount('domain_attachment_requests', 0);
     }
+    public function test_managed_onboarding_queues_once_and_does_not_queue_custom_or_demo(): void
+    {
+        [$space] = $this->setupSpace();
+        $space->update(['primary_domain' => 'newspace.getkursa.space', 'is_active' => true, 'is_demo' => false]);
+        DomainAttachmentRequest::queueManagedOnboarding($space, true);
+        DomainAttachmentRequest::queueManagedOnboarding($space, true);
+        $this->assertDatabaseHas('domain_attachment_requests', [
+            'environment_id' => $space->id, 'hostname' => 'newspace.getkursa.space', 'status' => 'pending',
+        ]);
+        $this->assertDatabaseCount('domain_attachment_requests', 1);
+        $space->update(['primary_domain' => 'custom.example.org']);
+        DomainAttachmentRequest::queueManagedOnboarding($space, false);
+        $space->update(['primary_domain' => 'demoexample.getkursa.space', 'is_demo' => true]);
+        DomainAttachmentRequest::queueManagedOnboarding($space, true);
+        $this->assertDatabaseCount('domain_attachment_requests', 1);
+    }
 }
