@@ -7,6 +7,7 @@ use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\PaymentGatewaySetting;
 use App\Models\Transaction;
+use App\Services\Subscriptions\TaraTierReceipt;
 use App\Support\Tenancy\TenantUrl;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
@@ -209,16 +210,17 @@ class TaraMoneyGateway implements PaymentGatewayInterface
             ]);
 
             // Generate payment link using TaraMoney Payment Links API
-            $response = Http::withHeaders([
+            $http = Http::withHeaders([
                 'Content-Type' => 'application/json',
                 'Accept' => 'application/json',
             ])
-                ->timeout(15)
-                ->retry(3, 1000, function ($exception) {
-                    // Only retry on connection/timeout errors, not 4xx client errors
-                    return $exception instanceof ConnectionException;
-                })
-                ->post($this->apiBaseUrl.'/paymentlinks', $requestData);
+                ->timeout(15);
+            // Creating a Tara link is not idempotent. For an explicitly purchased
+            // course period, an ambiguous response must be reconciled, not retried.
+            if (!$this->isTierTransaction($transaction)) {
+                $http->retry(3, 1000, fn ($exception) => $exception instanceof ConnectionException);
+            }
+            $response = $http->post($this->apiBaseUrl.'/paymentlinks', $requestData);
 
             // Check if the request was successful
             if ($response->successful()) {
@@ -552,6 +554,9 @@ class TaraMoneyGateway implements PaymentGatewayInterface
                 return ['success' => false, 'verified' => false, 'status' => 'unknown'];
             }
 
+            if ($this->isTierTransaction($transaction)) {
+                return $this->verifyTierPayment($transaction);
+            }
             $result = $this->verifyViaStatusApi($transaction);
             if (($result['verified'] ?? false) === true) {
                 return $result;
@@ -586,6 +591,40 @@ class TaraMoneyGateway implements PaymentGatewayInterface
                 'message' => 'An error occurred while verifying payment: '.$e->getMessage(),
             ];
         }
+    }
+
+    private function isTierTransaction(Transaction $transaction): bool
+    {
+        return $transaction->order_id && Order::withoutGlobalScopes()
+            ->where('environment_id', $transaction->environment_id)
+            ->whereNull('deleted_at')->find($transaction->order_id)?->hasSubscriptionTier() === true;
+    }
+
+    private function verifyTierPayment(Transaction $transaction): array
+    {
+        $unknown = ['success' => false, 'verified' => false, 'status' => 'unknown'];
+        if ($this->settings->mode !== 'live' || $this->settings->getSetting('test_mode', false)
+            || (int) $this->settings->environment_id !== (int) $transaction->environment_id
+            || (int) $this->settings->id !== (int) $transaction->payment_gateway_setting_id
+            || $transaction->payment_method !== 'taramoney' || $transaction->target_currency !== 'XAF'
+            || !$transaction->expected_currency || $transaction->source_currency !== $transaction->expected_currency
+            || $transaction->currency !== $transaction->expected_currency
+            || !is_numeric($transaction->expected_amount) || !is_numeric($transaction->original_amount)
+            || bccomp((string) $transaction->expected_amount, (string) $transaction->original_amount, 4) !== 0) {
+            return $unknown;
+        }
+        $response = Http::timeout(15)->post($this->apiBaseUrl.'/transactions/status', [
+            'apiKey' => $this->apiKey, 'businessId' => $this->businessId, 'productId' => $transaction->transaction_id,
+        ]);
+        $data = $response->json();
+        $paid = $response->successful() && is_array($data)
+            ? TaraTierReceipt::fromStatus($data, (string) $this->businessId, $transaction->transaction_id, (string) $transaction->converted_amount)
+            : null;
+        return $paid === null ? $unknown : $paid + [
+            'success'=>true, 'verified'=>true, 'status'=>'success', 'verified_via'=>'tier_status_api',
+            'amount'=>$transaction->expected_amount, 'currency'=>$transaction->expected_currency,
+            'gateway_setting_id'=>(int) $transaction->payment_gateway_setting_id,
+        ];
     }
 
     private function verifyViaStatusApi(Transaction $transaction): array
