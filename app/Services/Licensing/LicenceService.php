@@ -504,6 +504,8 @@ class LicenceService
             $user->id => ['role' => 'owner', 'joined_at' => now()],
         ]);
 
+        \App\Models\DomainAttachmentRequest::queueManagedOnboarding($environment, ($payload['domain_type'] ?? 'subdomain') === 'subdomain');
+
         app(TeacherReferralService::class)->attribute($environment, $user, $payload['referral_code'] ?? null);
 
         $passwordSetUrl = $this->sendPasswordSetLink($user, $environment);

@@ -148,6 +148,8 @@ class StandaloneOnboardingController extends Controller
                     'niche' => $request->niche,
                 ]);
 
+                \App\Models\DomainAttachmentRequest::queueManagedOnboarding($environment, $request->domain_type === 'subdomain');
+
                 // Create the subscription
                 $subscription = Subscription::create([
                     'user_id' => $user->id,

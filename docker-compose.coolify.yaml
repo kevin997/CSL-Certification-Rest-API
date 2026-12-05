@@ -101,6 +101,7 @@ services:
     restart: unless-stopped
     environment:
       CONTAINER_ROLE: worker
+      VERCEL_TOKEN: ${VERCEL_TOKEN:-}
       KURSA_MANUAL_SUBSCRIPTION_CHECKOUT: ${KURSA_MANUAL_SUBSCRIPTION_CHECKOUT:-true}
       # Keep licence gates active on redeploy; explicit environment values can override.
       LICENSING_ENFORCEMENT_ENABLED: ${LICENSING_ENFORCEMENT_ENABLED:-true}

@@ -185,6 +185,8 @@ class SupportedOnboardingController extends Controller
                     'niche' => $request->niche,
                 ]);
 
+                \App\Models\DomainAttachmentRequest::queueManagedOnboarding($environment, $request->domain_type === 'subdomain');
+
                 // KURSA licensing (Phase 4): dual-write a valid baseline environment
                 // licence (Free is a valid licence, doc §4.1). The paid White Label
                 // licence activates via the verified webhook path (LicenceService).
