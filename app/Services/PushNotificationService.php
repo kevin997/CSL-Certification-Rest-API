@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Models\PushSubscription;
+use App\Models\User;
+use App\Support\TrustedWebPushEndpoint;
 use Minishlink\WebPush\Subscription;
 use Minishlink\WebPush\WebPush;
 use Illuminate\Support\Facades\Log;
@@ -25,7 +27,7 @@ class PushNotificationService
                 'publicKey' => $publicKey,
                 'privateKey' => $privateKey,
             ],
-        ]);
+        ], [], 10, ['allow_redirects' => false, 'connect_timeout' => 4]);
     }
 
     /**
@@ -33,6 +35,10 @@ class PushNotificationService
      */
     public function sendToUser(int $environmentId, int $userId, array $payload): void
     {
+        $user = User::find($userId);
+        if (! $user || (! $user->isStaffIn($environmentId) && ! $user->environments()->whereKey($environmentId)->exists())) {
+            return;
+        }
         $webPush = $this->buildWebPush();
         if (!$webPush) {
             return;
@@ -52,6 +58,13 @@ class PushNotificationService
         }
 
         foreach ($subs as $sub) {
+            // Older or concurrent registrations may share a browser endpoint.
+            // Treat conflicting accounts as ambiguous rather than sending either account's notifications.
+            if (! TrustedWebPushEndpoint::allows($sub->endpoint)
+                || PushSubscription::where('endpoint_hash', $sub->endpoint_hash)->where('user_id', '!=', $userId)->exists()) {
+                continue;
+            }
+
             try {
                 $subscription = Subscription::create([
                     'endpoint' => $sub->endpoint,
@@ -65,14 +78,14 @@ class PushNotificationService
                 Log::warning('Failed to queue web push notification', [
                     'environment_id' => $environmentId,
                     'user_id' => $userId,
-                    'error' => $e->getMessage(),
+                    'error_type' => get_class($e),
                 ]);
             }
         }
 
         try {
             foreach ($webPush->flush() as $report) {
-                if (!$report->isSuccess()) {
+                if (! $report->isSuccess() && $report->isSubscriptionExpired()) {
                     $endpoint = $report->getRequest()->getUri()->__toString();
 
                     PushSubscription::where('environment_id', $environmentId)
@@ -85,7 +98,7 @@ class PushNotificationService
             Log::warning('Failed to flush web push notifications', [
                 'environment_id' => $environmentId,
                 'user_id' => $userId,
-                'error' => $e->getMessage(),
+                'error_type' => get_class($e),
             ]);
         }
     }

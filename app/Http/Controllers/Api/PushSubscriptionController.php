@@ -4,6 +4,8 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\PushSubscription;
+use App\Support\Tenancy\EnvironmentResolver;
+use App\Support\TrustedWebPushEndpoint;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -23,10 +25,15 @@ class PushSubscriptionController extends Controller
 
     public function store(Request $request, int $environmentId): JsonResponse
     {
+        $this->assertSpaceMembership($request, $environmentId);
         $userId = (int) Auth::id();
 
         $validator = Validator::make($request->all(), [
-            'endpoint' => ['required', 'string'],
+            'endpoint' => ['required', 'string', 'max:4096', function ($attribute, $value, $fail) {
+                if (! is_string($value) || ! TrustedWebPushEndpoint::allows($value)) {
+                    $fail('This browser push endpoint is not supported.');
+                }
+            }],
             'keys' => ['required', 'array'],
             'keys.p256dh' => ['required', 'string'],
             'keys.auth' => ['required', 'string'],
@@ -43,6 +50,9 @@ class PushSubscriptionController extends Controller
         $endpoint = (string) $request->input('endpoint');
         $keys = (array) $request->input('keys');
         $endpointHash = hash('sha256', $endpoint);
+        if (PushSubscription::where('endpoint_hash', $endpointHash)->where('user_id', '!=', $userId)->exists()) {
+            return response()->json(['status' => 'error', 'code' => 'push_device_already_assigned'], 409);
+        }
 
         $sub = PushSubscription::updateOrCreate(
             [
@@ -70,6 +80,9 @@ class PushSubscriptionController extends Controller
 
     public function destroy(Request $request, int $environmentId): JsonResponse
     {
+        $context = $request->attributes->get(EnvironmentResolver::REQUEST_ATTRIBUTE);
+        abort_unless((int) $context?->environment?->id === $environmentId, 404);
+
         $userId = (int) Auth::id();
 
         $validator = Validator::make($request->all(), [
@@ -93,5 +106,13 @@ class PushSubscriptionController extends Controller
         return response()->json([
             'status' => 'success',
         ]);
+    }
+
+    private function assertSpaceMembership(Request $request, int $environmentId): void
+    {
+        $context = $request->attributes->get(EnvironmentResolver::REQUEST_ATTRIBUTE);
+        $user = $request->user();
+        abort_unless($user && (int) $context?->environment?->id === $environmentId
+            && ($user->isStaffIn($environmentId) || $user->environments()->whereKey($environmentId)->exists()), 404);
     }
 }
