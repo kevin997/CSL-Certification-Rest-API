@@ -18,6 +18,15 @@ final class FlutterwaveSpaceCheckout
 {
     public const CODE = 'flutterwave';
 
+    public static function unsupportedCurrency(): \Illuminate\Http\JsonResponse
+    {
+        return response()->json([
+            'success' => false,
+            'code' => 'payment_gateway_currency_unsupported',
+            'message' => 'Flutterwave requires native XAF pricing. A displayed currency estimate does not change the order currency.',
+        ], 422);
+    }
+
     public static function webhookUrl(int $environment): string
     {
         return rtrim(config('app.url'), '/').'/api/webhooks/flutterwave/'.$environment;
@@ -45,6 +54,7 @@ final class FlutterwaveSpaceCheckout
             $order = Order::withoutGlobalScopes()->where('environment_id', $space)->whereNull('deleted_at')->lockForUpdate()->findOrFail($orderId);
             abort_unless($order->status === Order::STATUS_PENDING && $order->payment_status !== 'paid' && in_array($order->type, [Order::TYPE_STOREFRONT, Order::TYPE_SALES_FORM], true), 409);
             $env = Environment::where('is_active', true)->whereNotNull('domain_verified_at')->findOrFail($space);
+            abort_if($env->is_demo, 422);
             abort_unless(filter_var($env->primary_domain, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME), 422);
             $returnUrl = rtrim(config('app.url'), '/').'/api/payments/transactions/callback/success/'.$space;
             $gateway = PaymentGatewaySetting::withoutGlobalScopes()->where('environment_id', $space)->where('code', self::CODE)->where('mode', 'live')->where('status', true)

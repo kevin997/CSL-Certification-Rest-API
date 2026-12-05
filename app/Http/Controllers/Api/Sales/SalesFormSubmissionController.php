@@ -17,6 +17,7 @@ use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\SalesForm;
+use App\Services\PaymentGateways\FlutterwaveSpaceCheckout;
 use App\Models\SalesFormSubmission;
 use App\Models\Transaction;
 use App\Models\User;
@@ -163,6 +164,11 @@ class SalesFormSubmissionController extends Controller
                 'success' => false,
                 'message' => 'This form has no products attached.',
             ], 400);
+        }
+
+        if (($form->settings['payment_gateway_code'] ?? null) === FlutterwaveSpaceCheckout::CODE
+            && ! $products->every(fn ($product) => $product->currency === 'XAF')) {
+            return FlutterwaveSpaceCheckout::unsupportedCurrency();
         }
 
         $environmentId = $form->environment_id;

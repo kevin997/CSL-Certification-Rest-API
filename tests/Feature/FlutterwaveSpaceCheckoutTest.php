@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\Api\Sales\SalesFormController;
+use App\Http\Middleware\EnsureAcademyStaff;
 use App\Models\Environment;
 use App\Models\Order;
 use App\Models\PaymentGatewaySetting;
@@ -41,9 +43,22 @@ final class FlutterwaveSpaceCheckoutTest extends TestCase
         $gateway = PaymentGatewaySetting::withoutGlobalScopes()->forceCreate(['environment_id' => $space->id, 'gateway_name' => 'flutterwave', 'code' => 'flutterwave', 'display_name' => 'Flutterwave', 'mode' => 'live', 'status' => true, 'settings' => ['secret_key' => Crypt::encryptString('FLWSECK-fixture'), 'webhook_secret' => Crypt::encryptString('fixture-signing-secret')]]);
         $this->withSession(['current_environment_id' => $space->id]);
         $product = Product::create(['name' => 'XAF course', 'slug' => 'local-pricing', 'price' => 1500, 'currency' => 'XAF', 'status' => 'active', 'environment_id' => $space->id, 'created_by' => $owner->id]);
-        $form = SalesForm::create(['environment_id' => $space->id, 'created_by' => $owner->id, 'title' => 'XAF enrollment', 'slug' => 'local-form', 'status' => 'published']);
+        $form = SalesForm::create(['environment_id' => $space->id, 'created_by' => $owner->id, 'title' => 'XAF enrollment', 'slug' => 'local-form', 'status' => 'published', 'settings' => ['payment_gateway_code' => 'flutterwave']]);
         $form->products()->attach($product->id);
         $base = 'https://'.$space->primary_domain;
+        $usd = Product::create(['name' => 'USD course', 'slug' => 'usd-price', 'price' => 15, 'currency' => 'USD', 'status' => 'active', 'environment_id' => $space->id, 'created_by' => $owner->id]);
+        $usdForm = SalesForm::create(['environment_id' => $space->id, 'created_by' => $owner->id, 'title' => 'USD enrollment', 'slug' => 'usd-form', 'status' => 'published', 'settings' => ['payment_gateway_code' => 'flutterwave']]);
+        $usdForm->products()->attach($usd->id);
+        $settingsValidator = new \ReflectionMethod(SalesFormController::class, 'validator');
+        foreach ([[[], true], [[$usd->id], true], [[$usd->id, $product->id], true], [[$product->id], false]] as [$ids, $shouldFail]) {
+            $settingsRequest = \Illuminate\Http\Request::create('/', 'POST', [
+                'title' => 'Fixture', 'settings' => ['payment_gateway_code' => 'flutterwave'], 'product_ids' => $ids,
+            ]);
+            $settingsRequest->attributes->set(EnsureAcademyStaff::ACADEMY_ID, $space->id);
+            $validator = $settingsValidator->invoke(app(SalesFormController::class), $settingsRequest);
+            $this->assertSame($shouldFail, $validator->fails());
+            $this->assertSame($shouldFail, $validator->errors()->has('settings.payment_gateway_code'));
+        }
         $posts = 0;
         Http::preventStrayRequests();
         Http::fake(function (Request $r) use (&$posts) {
@@ -53,10 +68,35 @@ final class FlutterwaveSpaceCheckoutTest extends TestCase
 
             return Http::response(['status' => 'success', 'data' => ['link' => 'https://checkout.flutterwave.com/v3/hosted/pay/fixture']]);
         });
-        $shop = $this->postJson($base.'/api/storefront/'.$space->id.'/checkout', [
+        $selector = $base.'/api/storefront/'.$space->id;
+        foreach (['payment-gateways', 'payment-methods'] as $endpoint) {
+            $this->getJson("$selector/$endpoint")->assertOk()->assertJsonCount(0, 'data');
+            $this->getJson("$selector/$endpoint?currency=USD")->assertOk()->assertJsonCount(0, 'data');
+            $this->getJson("$selector/$endpoint?currency=XAF")->assertOk()->assertJsonPath('data.0.id', $gateway->id);
+        }
+        $this->getJson("$selector/payment-gateways?currency=XAF")->assertJsonPath('data.0.supported_currencies', ['XAF']);
+        $shopPayload = [
             'name' => 'Learner', 'email' => 'shop@example.org', 'billing_address' => '1 Street', 'billing_city' => 'Douala', 'billing_state' => 'Littoral', 'billing_country' => 'CM',
             'products' => [['id' => $product->id, 'quantity' => 1]], 'payment_method' => (string) $gateway->id,
-        ]);
+        ];
+        $usdLine = ['id' => $usd->id, 'quantity' => 1];
+        foreach ([[$usdLine], [...$shopPayload['products'], $usdLine]] as $cart) {
+            $this->postJson("$selector/checkout", array_replace($shopPayload, ['products' => $cart]))
+                ->assertUnprocessable()->assertJsonPath('code', 'payment_gateway_currency_unsupported');
+        }
+        $usdRegistration = ['name' => 'Learner', 'email' => 'usd-form@example.org', 'answers' => ['city' => 'Douala']];
+        $this->postJson($base.'/api/sales-forms/public/'.$usdForm->slug.'/submit', $usdRegistration)
+            ->assertUnprocessable()->assertJsonPath('code', 'payment_gateway_currency_unsupported');
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertSame(0, $posts);
+        $usdForm->update(['settings' => []]);
+        $usdOrder = $this->postJson($base.'/api/sales-forms/public/'.$usdForm->slug.'/submit', $usdRegistration)->assertCreated();
+        $this->postJson($base.'/api/sales-forms/orders/'.$usdOrder->json('orders.0.order_id').'/continue-payment',
+            ['payment_method' => 'flutterwave', 'checkout_token' => $usdOrder->json('orders.0.checkout_token')])
+            ->assertUnprocessable()->assertJsonPath('code', 'payment_gateway_currency_unsupported');
+        $this->assertSame(0, $posts);
+        $this->assertDatabaseCount('transactions', 0);
+        $shop = $this->postJson("$selector/checkout", $shopPayload);
         $this->assertTrue($shop->isSuccessful(), $shop->getContent());
         $shop->assertJsonPath('data.redirect_url', 'https://checkout.flutterwave.com/v3/hosted/pay/fixture');
         $submitted = $this->postJson($base.'/api/sales-forms/public/'.$form->slug.'/submit', ['name' => 'Learner', 'email' => 'form@example.org', 'answers' => ['city' => 'Douala']]);

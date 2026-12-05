@@ -8,6 +8,7 @@ use App\Models\Course;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\SalesForm;
+use App\Services\PaymentGateways\FlutterwaveSpaceCheckout;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -536,6 +537,23 @@ class SalesFormController extends Controller
         $validator->sometimes('settings.carousel.items.*.url', 'url:https', static function ($input, $item): bool {
             return $item instanceof \Illuminate\Support\Fluent
                 && in_array($item->type, ['video', 'link'], true);
+        });
+
+        $validator->after(function ($validator) use ($request, $form): void {
+            $settings = $request->has('settings') ? $request->input('settings') : $form?->settings;
+            if ($validator->errors()->isNotEmpty() || ($settings['payment_gateway_code'] ?? null) !== FlutterwaveSpaceCheckout::CODE) {
+                return;
+            }
+
+            $products = $request->has('product_ids')
+                ? Product::query()->where('environment_id', $request->attributes->get(EnsureAcademyStaff::ACADEMY_ID))
+                    ->whereIn('id', $request->input('product_ids') ?? [])->get(['id', 'currency'])
+                : $form?->products()->get(['products.id', 'products.currency']);
+            $expectedCount = $request->has('product_ids') ? count(array_unique($request->input('product_ids') ?? [])) : $products?->count();
+            if (! $products || $products->isEmpty() || $products->count() !== $expectedCount
+                || ! $products->every(fn ($product) => $product->currency === 'XAF')) {
+                $validator->errors()->add('settings.payment_gateway_code', 'Flutterwave requires at least one attached product and native XAF pricing on every attached product.');
+            }
         });
 
         return $validator;

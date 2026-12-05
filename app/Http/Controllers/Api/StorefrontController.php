@@ -26,6 +26,7 @@ use App\Services\MetaConversionsService;
 use App\Services\OrderService;
 use App\Services\PaymentGateways\PaymentGatewayFactory;
 use App\Services\PaymentGateways\TaraMoneyGateway;
+use App\Services\PaymentGateways\FlutterwaveSpaceCheckout;
 use App\Services\Payments\PaymentGatewayResolver;
 use App\Services\PaymentService;
 use App\Services\Subscriptions\PlanCheckoutGate;
@@ -1507,6 +1508,8 @@ class StorefrontController extends Controller
             ->where('status', true)
             ->orderBy('sort_order')
             ->get()
+            ->filter(fn (PaymentGatewaySetting $gateway) => $this->gatewaySupportsCheckout($request, $environment, $gateway))
+            ->values()
             ->map(function (PaymentGatewaySetting $method) {
                 return [
                     'id' => $method->id,
@@ -1552,7 +1555,6 @@ class StorefrontController extends Controller
 
         // create an array of gateways we don't fetch
         $excludeGateways = ['lygos'];
-        if ((int)$targetEnvironmentId !== (int)$environment->id) $excludeGateways[] = 'flutterwave';
 
         // Get active payment gateways for this environment
         // Use withoutGlobalScopes() to bypass EnvironmentScope when fetching centralized gateways
@@ -1562,10 +1564,19 @@ class StorefrontController extends Controller
             ->whereNotIn('code', $excludeGateways)
             ->orderBy('sort_order')
             ->get()
+            ->filter(fn (PaymentGatewaySetting $gateway) => $this->gatewaySupportsCheckout($request, $environment, $gateway))
             ->map(fn (PaymentGatewaySetting $gateway) => $this->publicGatewayPayload($gateway))
             ->values();
 
         return response()->json(['data' => $gateways]);
+    }
+
+    private function gatewaySupportsCheckout(Request $request, Environment $environment, PaymentGatewaySetting $gateway): bool
+    {
+        return $gateway->code !== FlutterwaveSpaceCheckout::CODE
+            || ($request->query('currency') === 'XAF' && $gateway->mode === 'live'
+                && (int) $gateway->environment_id === (int) $environment->id
+                && $environment->is_active && ! $environment->is_demo && $environment->isDomainLive());
     }
 
     /**
@@ -1599,6 +1610,7 @@ class StorefrontController extends Controller
             'transaction_fee_percentage' => $gateway->transaction_fee_percentage,
             'transaction_fee_fixed' => $gateway->transaction_fee_fixed,
             'sort_order' => $gateway->sort_order,
+            ...($gateway->code === FlutterwaveSpaceCheckout::CODE ? ['supported_currencies' => ['XAF']] : []),
         ];
     }
 
@@ -1744,6 +1756,13 @@ class StorefrontController extends Controller
                 }
 
                 $gatewayCode = $gatewaySettings->code;
+                if ($gatewayCode === FlutterwaveSpaceCheckout::CODE && ! collect($orderItems)->every(
+                    fn ($item) => $item['product']->currency === 'XAF'
+                )) {
+                    DB::rollBack();
+
+                    return FlutterwaveSpaceCheckout::unsupportedCurrency();
+                }
             }
 
             // Idempotency: reuse a very recent identical pending order instead of
@@ -2395,6 +2414,10 @@ class StorefrontController extends Controller
                     'success' => false,
                     'message' => 'Payment method not available',
                 ], 400);
+            }
+
+            if ($paymentGatewaySetting->code === FlutterwaveSpaceCheckout::CODE && $order->currency !== 'XAF') {
+                return FlutterwaveSpaceCheckout::unsupportedCurrency();
             }
 
             // Create OrderService instance
