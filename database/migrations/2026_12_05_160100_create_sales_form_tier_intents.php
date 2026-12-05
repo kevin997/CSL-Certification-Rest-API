@@ -16,6 +16,7 @@ return new class extends Migration
             $table->foreignId('product_id')->constrained()->restrictOnDelete();
             $table->foreignId('course_product_plan_id')->constrained()->restrictOnDelete();
             $table->json('terms');
+            $table->text('encrypted_answers')->nullable();
             $table->timestamp('expires_at');
             $table->foreignId('order_id')->nullable()->unique()->constrained()->restrictOnDelete();
             $table->timestamps();

@@ -32,7 +32,7 @@ final class SubscriptionContentGuard
             ->when($course !== null, fn ($q) => $q->where('c.id', $course))
             ->where('e.user_id', $user->id)->where('e.is_provisional', false)->where('e.subscription_only', false)
             ->whereNull('e.deleted_at')->whereNull('c.deleted_at')
-            ->whereIn('e.status', [Enrollment::STATUS_ENROLLED, Enrollment::STATUS_IN_PROGRESS, Enrollment::STATUS_COMPLETED])
+            ->whereIn('e.status', [Enrollment::STATUS_ENROLLED, Enrollment::STATUS_IN_PROGRESS, Enrollment::STATUS_COMPLETED, 'active'])
             ->exists() || app(PaidCoursePeriods::class)->allowsTemplate($space, $user->id, $template, $course);
     }
 }

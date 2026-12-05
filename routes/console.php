@@ -302,3 +302,11 @@ Schedule::command(VerifyEnvironmentDomains::class)
     ->withoutOverlapping(3600)
     ->onOneServer()
     ->runInBackground();
+
+
+// Remove abandoned tier-form details without touching linked orders.
+Schedule::call(static function (): void {
+    if (\Illuminate\Support\Facades\Schema::hasTable('sales_form_tier_intents')) {
+        app(\App\Services\Subscriptions\SalesFormTierIntent::class)->pruneExpired();
+    }
+})->name('subscription-tier-intent-prune')->everyFifteenMinutes()->onOneServer()->withoutOverlapping();

@@ -38,26 +38,26 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->pr
 
     // Course routes
     Route::get('/courses', [CourseController::class, 'index']);
-    Route::get('/courses/{id}', [CourseController::class, 'show']);
+    Route::get('/courses/{id}', [CourseController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':course,id');
     Route::get('/courses/{id}/review', [CourseReviewController::class, 'show'])->whereNumber('id');
     Route::post('/courses/{id}/review', [CourseReviewController::class, 'store'])
         ->whereNumber('id')->middleware('throttle:10,1');
 
     // Enrollment routes
     Route::get('/enrollments', [EnrollmentController::class, 'index']);
-    Route::get('/enrollments/{id}', [EnrollmentController::class, 'show']);
+    Route::get('/enrollments/{id}', [EnrollmentController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':enrollment,id');
 
     // Activity completion routes
-    Route::post('/activity-completions', [EnrollmentController::class, 'updateActivityCompletion']);
+    Route::post('/activity-completions', [EnrollmentController::class, 'updateActivityCompletion'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':enrollment,input_enrollment');
     Route::post('/activity-completions/replay-reading', [EnrollmentController::class, 'replayReadingCompletion'])
-        ->middleware('throttle:60,1');
-    Route::get('/enrollments/{enrollmentId}/activity-completions', [EnrollmentController::class, 'getActivityCompletions']);
-    Route::get('enrollments/{enrollmentId}/activity-completions/{activityId}', [EnrollmentController::class, 'getActivityCompletion']);
-    Route::post('enrollments/{enrollmentId}/activity-completions/{activityId}/reset', [EnrollmentController::class, 'resetActivityCompletion']);
+        ->middleware(['throttle:60,1', \App\Http\Middleware\GuardSubscriptionContent::class.':enrollment,input_enrollment']);
+    Route::get('/enrollments/{enrollmentId}/activity-completions', [EnrollmentController::class, 'getActivityCompletions'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':enrollment,enrollmentId');
+    Route::get('enrollments/{enrollmentId}/activity-completions/{activityId}', [EnrollmentController::class, 'getActivityCompletion'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':enrollment,enrollmentId');
+    Route::post('enrollments/{enrollmentId}/activity-completions/{activityId}/reset', [EnrollmentController::class, 'resetActivityCompletion'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':enrollment,enrollmentId');
     // Order routes
     Route::get('/orders', [OrderController::class, 'index']);
     Route::get('/orders/{id}', [OrderController::class, 'show']);
 
     // Template routes
-    Route::get('/templates/{id}', [TemplateController::class, 'show']);
+    Route::get('/templates/{id}', [TemplateController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':template,id');
 });

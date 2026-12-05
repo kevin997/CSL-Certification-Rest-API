@@ -84,6 +84,15 @@ class ProcessOrderItems implements ShouldQueue
                 $this->processSubscriptionProductOrder($locked, $subscriptionItems);
                 $locked->status = Order::STATUS_COMPLETED;
                 $locked->save();
+
+                if ($locked->sales_form_submission_id && ! Order::withoutGlobalScopes()
+                    ->where('sales_form_submission_id', $locked->sales_form_submission_id)
+                    ->where('status', '!=', Order::STATUS_COMPLETED)->exists()) {
+                    SalesFormSubmission::withoutGlobalScopes()->whereKey($locked->sales_form_submission_id)
+                        ->where('environment_id', $locked->environment_id)->where('user_id', $locked->user_id)
+                        ->where('status', SalesFormSubmission::STATUS_PENDING)
+                        ->update(['status' => SalesFormSubmission::STATUS_COMPLETED]);
+                }
             }, 3);
 
             return;

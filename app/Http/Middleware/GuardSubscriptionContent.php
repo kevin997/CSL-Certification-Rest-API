@@ -14,7 +14,11 @@ final class GuardSubscriptionContent
     {
         $space = (int) Enrollment::detectEnvironmentId();
         $user = $request->user();
-        $id = $parameter === 'input_course' ? $request->input('course_id') : $request->route($parameter);
+        $id = match ($parameter) {
+            'input_course' => $request->input('course_id'),
+            'input_enrollment' => $request->input('enrollment_id'),
+            default => $request->route($parameter),
+        };
         abort_unless($space && $user, 403);
         abort_unless(is_int($id) || is_string($id), 404);
 
@@ -27,6 +31,21 @@ final class GuardSubscriptionContent
             default => null,
         };
 
+        $contentLocation = match ($resource) {
+            'quiz' => ['quiz_contents', null, null],
+            'quiz_submission' => ['quiz_contents', 'quiz_submissions', 'quiz_content_id'],
+            'feedback' => ['feedback_contents', null, null],
+            'feedback_submission' => ['feedback_contents', 'feedback_submissions', 'feedback_content_id'],
+            'lesson' => ['lesson_contents', null, null],
+            'certificate' => ['certificate_contents', null, null],
+            default => null,
+        };
+        if ($contentLocation !== null) {
+            [$table, $submission, $key] = $contentLocation;
+            $id = $submission ? DB::table($submission)->where('id', $id)->value($key) : $id;
+            $id = DB::table($table)->where('id', $id)->value('activity_id');
+            $resource = 'activity';
+        }
         $template = match ($resource) {
             'template' => DB::table('templates')->where('environment_id', $space)->where('id', $id)->value('id'),
             'block' => DB::table('blocks as b')->join('templates as t','t.id','=','b.template_id')
@@ -49,6 +68,7 @@ final class GuardSubscriptionContent
                 if (! $policy->allows($user, $space, (int) $template, $courseId)) {
                     return response()->json(['code' => 'subscription_renewal_required'], 403);
                 }
+                $request->attributes->set('authorized_subscription_template', (int) $template);
             }
         }
         return $next($request);

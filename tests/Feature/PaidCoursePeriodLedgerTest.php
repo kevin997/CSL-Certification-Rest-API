@@ -63,7 +63,29 @@ final class PaidCoursePeriodLedgerTest extends TestCase
         $this->assertFalse($access->allowsTemplate($e->id, $u->id, $t+1));
         $this->travel(2)->months();
         $this->assertTrue($access->allowsTemplate($e->id, $u->id, $t));
-        $this->travel(1)->years();
+        $end = \App\Models\ProductSubscription::firstOrFail()->ends_at;
+        // Exercise Laravel's HTTP middleware/response with the real entitlement policy.
+        \Illuminate\Support\Facades\Route::get('/__test_paid_course/{id}', fn () => response()->json(['content' => 'fixture']))
+            ->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':course,id');
+        $this->actingAs($u);
+        $this->travelTo($end->copy()->subSecond());
+        $url = '/__test_paid_course/'.$c.'?environment_id='.$e->id;
+        $this->getJson($url)->assertOk();
+        $this->travelTo($end);
+        $this->getJson($url)->assertForbidden()->assertJsonPath('code', 'subscription_renewal_required');
+        $item = DB::table('order_items')->where('order_id', $o->id)->first();
+        $renew = Order::withoutGlobalScopes()->create(['environment_id'=>$e->id,'user_id'=>$u->id,
+            'order_number'=>'ORD-PAID-RENEW','status'=>'pending','type'=>Order::TYPE_SUBSCRIPTION_PRODUCT,
+            'total_amount'=>1000,'currency'=>'XAF']);
+        DB::table('order_items')->insert(['order_id'=>$renew->id,'product_id'=>$p,'quantity'=>1,'price'=>1000,'total'=>1000,
+            'is_subscription'=>1,'course_product_plan_id'=>$planId,'course_product_plan_terms'=>$item->course_product_plan_terms]);
+        DB::table('transactions')->insert(['order_id'=>$renew->id,'environment_id'=>$e->id,
+            'transaction_id'=>(string) \Illuminate\Support\Str::uuid(),'status'=>'completed','verified_at'=>now(),
+            'paid_at'=>now(),'currency'=>'XAF','amount'=>1000,'total_amount'=>1000,'gateway_transaction_id'=>'test-renew-reference']);
+        $handler->handle(new OrderCompleted($renew));
+        $this->getJson($url)->assertOk();
+        $this->assertDatabaseCount('enrollments', 1);
+        $this->travelTo($end->copy()->addYearsNoOverflow(1));
         $this->assertFalse($access->allowsTemplate($e->id, $u->id, $t));
         $this->assertFalse($policy->allows($u, $e->id, $t, $c));
         DB::table('enrollments')->where('course_id', $c)->update(['subscription_only'=>false]);

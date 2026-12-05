@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\CourseProductPlanController;
 use App\Http\Middleware\EnsureAcademyStaff;
 use App\Models\CourseProductPlan;
 use App\Models\Environment;
+use App\Models\Order;
 use App\Models\SalesForm;
 use App\Models\User;
 use App\Services\Subscriptions\PlanCheckoutGate;
@@ -69,6 +70,30 @@ final class CourseProductPlansTest extends TestCase
         }
 
         $this->assertDatabaseCount('orders', 0);
+        DB::transaction(function () use ($intents, $space, $learner, $intentId, $form) {
+            $locked = $intents->lockForCheckout($intentId, $space->id, $learner->id);
+            $order = Order::withoutGlobalScopes()->create([
+                'environment_id' => $space->id, 'user_id' => $learner->id, 'order_number' => 'ORD-SYNTHETIC-FORM',
+                'status' => 'pending', 'type' => Order::TYPE_SUBSCRIPTION_PRODUCT, 'total_amount' => '10.50',
+                'currency' => 'USD', 'billing_email' => $learner->email, 'billing_name' => $learner->name,
+            ]);
+            $intents->consumeForOrder($locked, $order);
+            $this->assertDatabaseHas('sales_form_submissions', ['sales_form_id' => $form->id, 'id' => $order->sales_form_submission_id]);
+            $this->assertDatabaseHas('sales_form_tier_intents', ['id' => $intentId, 'order_id' => $order->id, 'encrypted_answers' => null]);
+        });
+        try {
+            DB::transaction(fn () => $intents->lockForCheckout($intentId, $space->id, $learner->id));
+            $this->fail('The continuation must be single use.');
+        } catch (NotFoundHttpException) {
+            $this->assertDatabaseCount('orders', 1);
+        }
+
+        $expired = $intents->issue($space->id, $learner->id, $form->slug, $p, $created['id'], ['fixture' => 'pending']);
+        DB::table('sales_form_tier_intents')->where('id', $expired)->update(['expires_at' => now()->subMinute()]);
+        $this->assertSame(1, $intents->pruneExpired());
+        $this->assertDatabaseMissing('sales_form_tier_intents', ['id' => $expired]);
+        $this->assertDatabaseHas('sales_form_tier_intents', ['id' => $intentId]);
+
         $r->merge(['active' => false]);
         $controller->save($r, $p, $created['id']);
         $this->assertSame([], $controller->catalog($r, $space->id, $p)->getData(true)['data']['plans']);
