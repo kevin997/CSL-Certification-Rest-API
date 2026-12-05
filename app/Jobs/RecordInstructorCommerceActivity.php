@@ -4,10 +4,12 @@ namespace App\Jobs;
 
 use App\Events\EnvironmentNotification;
 use App\Models\Order;
+use App\Models\Transaction;
 use App\Models\UserNotification;
 use App\Services\PushNotificationService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -18,6 +20,18 @@ final class RecordInstructorCommerceActivity implements ShouldQueue
     public int $tries = 3;
 
     public function __construct(public int $space, public int $orderId, public ?int $receiptId = null) {}
+
+    public static function enqueue(int $space, int $order, ?int $receipt = null): void
+    {
+        DB::afterCommit(static function () use ($space, $order, $receipt): void {
+            try {
+                Bus::dispatch(new self($space, $order, $receipt));
+            } catch (\Throwable $e) {
+                // An already committed payment must never be reported as failed when the alert queue is down.
+                Log::warning('Instructor commerce notification enqueue failed', ['environment_id' => $space, 'order_id' => $order]);
+            }
+        });
+    }
 
     public function handle(PushNotificationService $push): void
     {
@@ -37,6 +51,10 @@ final class RecordInstructorCommerceActivity implements ShouldQueue
             // Completion alone is not evidence of payment (free and manually completed orders exist).
             $verified = DB::table('transactions')->where('id', $this->receiptId)->where('order_id', $this->orderId)
                 ->where('environment_id', $this->space)->where('status', 'completed')->whereNotNull('verified_at')
+                ->where(fn ($q) => $q->whereNull('purpose')->orWhereIn('purpose', [
+                    Transaction::PURPOSE_COURSE_SALE, Transaction::PURPOSE_COURSE_SUBSCRIPTION_INITIAL,
+                    Transaction::PURPOSE_COURSE_SUBSCRIPTION_RENEWAL,
+                ]))
                 ->whereNotNull('paid_at')->whereNotNull('gateway_transaction_id')->whereNull('parent_transaction_id')
                 ->whereNull('refunded_at')->whereNull('deleted_at')->where('total_amount', '>', 0)
                 ->where('currency', $order->currency)->where('total_amount', $order->total_amount)->exists();
