@@ -36,6 +36,9 @@ use Illuminate\Support\Facades\Route;
 
 // Dedicated authenticated webhook. Defaults disabled and does not fulfill orders.
 Route::post('/webhooks/olkoo-pay/test', OlkooPayTestWebhookController::class);
+Route::post('/webhooks/paystack/sandbox/{environment}', [\App\Http\Controllers\Api\PaystackNigeriaController::class, 'webhook'])
+    ->whereNumber('environment')->middleware('throttle:60,1');
+
 
 // Public branding route - returns branding based on domain
 Route::get('/branding/public', [BrandingController::class, 'getPublicBranding']);
