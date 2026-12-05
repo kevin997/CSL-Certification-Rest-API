@@ -12,13 +12,22 @@ use Illuminate\Support\Facades\DB;
 
 final class CourseProductPlanController extends Controller
 {
+    private function ready(Product $product): bool
+    {
+        $space = (int) $product->environment_id;
+        return config('subscription-checkout.signed_in_tiers') && config('subscription-checkout.stripe_tier_renewals')
+            && $product->status === 'active'
+            && \App\Services\Subscriptions\ManualPlanGateway::accepts(app(\App\Services\Payments\PaymentGatewayResolver::class)->forCode('stripe', $space), $space)
+            && app(\App\Services\Learner\SubscriptionContentEligibility::class)->supportsPlainTextCourseProduct($space, (int) $product->id);
+    }
+
     public function catalog(Request $request, int $environmentId, int $productId)
     {
         $context = $request->attributes->get(EnvironmentResolver::REQUEST_ATTRIBUTE);
         abort_unless($context?->environment?->isDomainLive() && (int) $context->environment->id === $environmentId, 404);
-        Product::query()->where('environment_id', $environmentId)->where('status', 'active')->where('is_subscription', true)->findOrFail($productId);
+        $product = Product::query()->where('environment_id', $environmentId)->where('status', 'active')->where('is_subscription', true)->findOrFail($productId);
 
-        return response()->json(['data' => ['plans' => CourseProductPlan::where('product_id', $productId)->where('active', true)->orderBy('id')->get(), 'checkout_enabled' => false]])->header('Cache-Control', 'private, no-store');
+        return response()->json(['data' => ['plans' => CourseProductPlan::where('product_id', $productId)->where('active', true)->orderBy('id')->get(), 'checkout_enabled' => $this->ready($product)]])->header('Cache-Control', 'private, no-store');
     }
 
     private function owned(Request $request, int $productId)
@@ -29,9 +38,9 @@ final class CourseProductPlanController extends Controller
 
     public function index(Request $request, int $productId)
     {
-        $this->owned($request, $productId)->firstOrFail();
+        $product = $this->owned($request, $productId)->firstOrFail();
 
-        return response()->json(['data' => ['plans' => CourseProductPlan::where('product_id', $productId)->orderBy('id')->get(), 'checkout_enabled' => false]]);
+        return response()->json(['data' => ['plans' => CourseProductPlan::where('product_id', $productId)->orderBy('id')->get(), 'checkout_enabled' => $this->ready($product)]]);
     }
 
     public function save(Request $request, int $productId, ?int $planId = null)
@@ -50,6 +59,9 @@ final class CourseProductPlanController extends Controller
         return DB::transaction(function () use ($request, $productId, $planId, $input) {
             $product = $this->owned($request, $productId)->lockForUpdate()->firstOrFail();
             abort_unless($product->currency === $input['currency'], 422, 'Plan currency must match product currency.');
+            if ($input['active']) {
+                abort_unless($this->ready($product), 422, 'Publishing requires a supported live Stripe account and protected course content.');
+            }
             $query = CourseProductPlan::where('product_id', $productId);
             $plan = $planId ? (clone $query)->findOrFail($planId) : new CourseProductPlan;
             if (! $planId) {

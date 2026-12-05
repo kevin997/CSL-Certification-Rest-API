@@ -15,7 +15,7 @@ final class StripeTierReceipt
         if (($proof['signature_valid'] ?? false) !== true
             || ($proof['gateway'] ?? null) !== 'stripe'
             || ($proof['event_type'] ?? null) !== 'payment_intent.succeeded'
-            || (! $tier && (($proof['gateway_mode'] ?? null) !== 'live' || ($intent['livemode'] ?? null) !== true))
+            || (($proof['gateway_mode'] ?? null) !== 'live' || ($intent['livemode'] ?? null) !== true)
             || $transaction->payment_method !== 'stripe'
             || ! $transaction->payment_gateway_setting_id
             || (int) ($proof['gateway_setting_id'] ?? 0) !== (int) $transaction->payment_gateway_setting_id
