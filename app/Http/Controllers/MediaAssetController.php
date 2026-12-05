@@ -545,7 +545,8 @@ class MediaAssetController extends Controller
 
         // A signed playlist must only go to someone entitled to the lesson,
         // not to any account that knows an asset id.
-        if (! $this->canReadSubscriptionMedia($request->user(), $mediaAsset) || ! $this->userCanPlay($request->user(), $mediaAsset)) {
+        $deadline = $this->subscriptionMediaDeadline($request->user(), $mediaAsset);
+        if ($deadline <= now()->timestamp || ! $this->userCanPlay($request->user(), $mediaAsset)) {
             return response()->json([
                 'code' => 'not_enrolled',
                 'error' => 'You do not have access to this video.',
@@ -560,7 +561,7 @@ class MediaAssetController extends Controller
         // Bunny Stream: return a short-lived, token-authenticated HLS URL.
         if ($mediaAsset->provider === 'bunny_stream') {
             $videoId = $mediaAsset->provider_asset_id ?: $uploadId;
-            $signed = $this->bunny->signedPlaylistUrl($videoId);
+            $signed = $this->bunny->signedPlaylistUrl($videoId, notAfter: $deadline);
 
             return response()->json([
                 'token' => $signed['token'],
@@ -568,7 +569,7 @@ class MediaAssetController extends Controller
                 'token_path' => $signed['token_path'],
                 'expires' => $signed['expires'],
                 'type' => 'video',
-            ]);
+            ])->header('Cache-Control', 'private, no-store');
         }
 
         // A failed transcode is final on our side: no need to ask the media service.
@@ -864,6 +865,12 @@ class MediaAssetController extends Controller
 
     private function canReadSubscriptionMedia(User $user, MediaAsset $asset): bool
     {
+        return $this->subscriptionMediaDeadline($user, $asset) > now()->timestamp;
+    }
+
+    private function subscriptionMediaDeadline(User $user, MediaAsset $asset): int
+    {
+        $deadline = PHP_INT_MAX;
         $space = (int) $asset->environment_id;
         // Check every reference, not just the first catalogue placement.
         $videos = VideoContent::query()->where('media_asset_id', $asset->id)->with(['activity.block.template', 'parentActivity.block.template'])->get();
@@ -873,12 +880,17 @@ class MediaAssetController extends Controller
             ->concat($lessons->map(fn ($l) => $l->activity?->block?->template))->filter()->unique('id');
         $policy = app(\App\Services\Learner\SubscriptionContentGuard::class);
         foreach ($templates as $template) {
-            if ((int) $template->environment_id !== $space || ($policy->protected($space, (int) $template->id)
-                && ! $policy->allows($user, $space, (int) $template->id))) {
-                return false;
+            if ((int) $template->environment_id !== $space) {
+                return 0;
+            }
+            if ($policy->protected($space, (int) $template->id)) {
+                $deadline = min($deadline, $policy->accessDeadline($user, $space, (int) $template->id));
+                if ($deadline === 0) {
+                    break;
+                }
             }
         }
-        return true;
+        return $deadline;
     }
 
     protected function activityForMedia(int $mediaAssetId): ?Activity
