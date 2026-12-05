@@ -609,17 +609,17 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     // Lesson Question Response routes
 
     // Quiz Submission Routes
-    Route::post('/quiz/{quizContentId}/submissions', [QuizSubmissionController::class, 'store']);
-    Route::get('/quiz/{quizContentId}/submissions', [QuizSubmissionController::class, 'index']);
-    Route::get('/quiz/{quizContentId}/user/submissions', [QuizSubmissionController::class, 'getUserSubmissions']);
-    Route::get('/quiz/submissions/{submissionId}', [QuizSubmissionController::class, 'show']);
-    Route::get('/enrollments/{enrollmentId}/quiz-submissions', [QuizSubmissionController::class, 'getByEnrollment']);
+    Route::post('/quiz/{quizContentId}/submissions', [QuizSubmissionController::class, 'store'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':quiz,quizContentId');
+    Route::get('/quiz/{quizContentId}/submissions', [QuizSubmissionController::class, 'index'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':quiz,quizContentId');
+    Route::get('/quiz/{quizContentId}/user/submissions', [QuizSubmissionController::class, 'getUserSubmissions'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':quiz,quizContentId');
+    Route::get('/quiz/submissions/{submissionId}', [QuizSubmissionController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':quiz_submission,submissionId');
+    Route::get('/enrollments/{enrollmentId}/quiz-submissions', [QuizSubmissionController::class, 'getByEnrollment'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':enrollment,enrollmentId');
 
     // Assessment Violation Routes
-    Route::post('/quiz/submissions/{submissionId}/violations', [QuizSubmissionController::class, 'logViolation']);
-    Route::get('/quiz/submissions/{submissionId}/violations', [QuizSubmissionController::class, 'getViolations']);
+    Route::post('/quiz/submissions/{submissionId}/violations', [QuizSubmissionController::class, 'logViolation'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':quiz_submission,submissionId');
+    Route::get('/quiz/submissions/{submissionId}/violations', [QuizSubmissionController::class, 'getViolations'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':quiz_submission,submissionId');
 
-    Route::get('/lessons/{lessonId}/responses', [LessonQuestionResponseController::class, 'getResponses']);
+    Route::get('/lessons/{lessonId}/responses', [LessonQuestionResponseController::class, 'getResponses'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':lesson,lessonId');
 
     // Assignment Content routes
     Route::post('/activities/{activityId}/assignment', [AssignmentContentController::class, 'store']);
@@ -691,12 +691,12 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     // Feedback Submission routes
     Route::get('/feedback/user/submissions', [FeedbackSubmissionController::class, 'getUserSubmissions']);
     Route::get('/feedback/user/{userId}/submissions', [FeedbackSubmissionController::class, 'getUserSubmissionsById']);
-    Route::get('/feedback/{feedbackContentId}/submissions', [FeedbackSubmissionController::class, 'index']);
-    Route::post('/feedback/{feedbackContentId}/submissions', [FeedbackSubmissionController::class, 'store']);
-    Route::get('/feedback/submissions/{submissionId}', [FeedbackSubmissionController::class, 'show']);
-    Route::put('/feedback/submissions/{submissionId}', [FeedbackSubmissionController::class, 'update']);
-    Route::post('/feedback/submissions/{submissionId}/submit', [FeedbackSubmissionController::class, 'submit']);
-    Route::delete('/feedback/submissions/{submissionId}', [FeedbackSubmissionController::class, 'destroy']);
+    Route::get('/feedback/{feedbackContentId}/submissions', [FeedbackSubmissionController::class, 'index'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':feedback,feedbackContentId');
+    Route::post('/feedback/{feedbackContentId}/submissions', [FeedbackSubmissionController::class, 'store'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':feedback,feedbackContentId');
+    Route::get('/feedback/submissions/{submissionId}', [FeedbackSubmissionController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':feedback_submission,submissionId');
+    Route::put('/feedback/submissions/{submissionId}', [FeedbackSubmissionController::class, 'update'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':feedback_submission,submissionId');
+    Route::post('/feedback/submissions/{submissionId}/submit', [FeedbackSubmissionController::class, 'submit'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':feedback_submission,submissionId');
+    Route::delete('/feedback/submissions/{submissionId}', [FeedbackSubmissionController::class, 'destroy'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':feedback_submission,submissionId');
 
     // Course Delivery routes
     // Course routes
@@ -1080,7 +1080,7 @@ Route::get('/certificates/preview/{path}', [CertificateController::class, 'previ
 
 // Certificate routes
 Route::post('/certificates/verify', [CertificateController::class, 'verify']);
-Route::post('/certificate-content/{certificateContentId}/issue', [CertificateController::class, 'issueCertificate'])->middleware(['auth:sanctum', 'environment.required']);
+Route::post('/certificate-content/{certificateContentId}/issue', [CertificateController::class, 'issueCertificate'])->middleware(['auth:sanctum', 'environment.required'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':certificate,certificateContentId');
 Route::get('/user/certificates', [CertificateController::class, 'getUserCertificates'])->middleware(['auth:sanctum', 'environment.required']);
 
 Route::group(['prefix' => 'storefront'], function () {

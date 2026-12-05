@@ -447,6 +447,7 @@ class MediaAssetController extends Controller
         $environmentId = $this->environmentId($request);
         $asset = MediaAsset::where('environment_id', $environmentId)
             ->where('owner_user_id', $user->id)->findOrFail($id);
+        abort_unless($this->canReadSubscriptionMedia($user, $asset), 403);
         $uploadId = $asset->meta['upload_id'] ?? $asset->media_service_id;
         if ($asset->provider === 'bunny_stream' || ! $uploadId) {
             return response()->json(['code' => 'original_unavailable', 'error' => 'Original file is not available for download.'], 409);
@@ -477,9 +478,9 @@ class MediaAssetController extends Controller
     {
         $environmentId = $this->environmentId($request);
 
-        return MediaAsset::where('id', $id)
-            ->where('environment_id', $environmentId)
-            ->firstOrFail();
+        $asset = MediaAsset::where('id', $id)->where('environment_id', $environmentId)->firstOrFail();
+        abort_unless($this->canReadSubscriptionMedia($request->user(), $asset), 403);
+        return $asset;
     }
 
     /**
@@ -544,7 +545,7 @@ class MediaAssetController extends Controller
 
         // A signed playlist must only go to someone entitled to the lesson,
         // not to any account that knows an asset id.
-        if (! $this->userCanPlay($request->user(), $mediaAsset)) {
+        if (! $this->canReadSubscriptionMedia($request->user(), $mediaAsset) || ! $this->userCanPlay($request->user(), $mediaAsset)) {
             return response()->json([
                 'code' => 'not_enrolled',
                 'error' => 'You do not have access to this video.',
@@ -859,6 +860,25 @@ class MediaAssetController extends Controller
             ])
             ->whereHas('course', fn ($query) => $query->where('template_id', $template->id))
             ->exists();
+    }
+
+    private function canReadSubscriptionMedia(User $user, MediaAsset $asset): bool
+    {
+        $space = (int) $asset->environment_id;
+        // Check every reference, not just the first catalogue placement.
+        $videos = VideoContent::query()->where('media_asset_id', $asset->id)->with(['activity.block.template', 'parentActivity.block.template'])->get();
+        $lessons = LessonContent::query()->where(fn ($q) => $q->where('video_media_asset_id', $asset->id)
+            ->orWhere('audio_media_asset_id', $asset->id))->with('activity.block.template')->get();
+        $templates = $videos->flatMap(fn ($v) => [$v->activity?->block?->template, $v->parentActivity?->block?->template])
+            ->concat($lessons->map(fn ($l) => $l->activity?->block?->template))->filter()->unique('id');
+        $policy = app(\App\Services\Learner\SubscriptionContentGuard::class);
+        foreach ($templates as $template) {
+            if ((int) $template->environment_id !== $space || ($policy->protected($space, (int) $template->id)
+                && ! $policy->allows($user, $space, (int) $template->id))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     protected function activityForMedia(int $mediaAssetId): ?Activity
