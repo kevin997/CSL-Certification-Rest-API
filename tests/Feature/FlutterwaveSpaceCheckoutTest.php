@@ -5,22 +5,85 @@ namespace Tests\Feature;
 use App\Models\Environment;
 use App\Models\Order;
 use App\Models\PaymentGatewaySetting;
+use App\Models\Product;
+use App\Models\SalesForm;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Services\Commission\CommissionService;
 use App\Services\PaymentGateways\FlutterwaveSpaceCheckout;
 use App\Services\PaymentService;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Queue;
 use Laravel\Sanctum\Sanctum;
 use Mockery;
 use Tests\TestCase;
 
 final class FlutterwaveSpaceCheckoutTest extends TestCase
 {
+    public function test_public_storefront_and_sales_form_guest_checkout_reach_hosted_payment(): void
+    {
+        $this->assertSame('sqlite', config('database.default'));
+        $this->assertSame(':memory:', config('database.connections.sqlite.database'));
+        config(['app.url' => 'https://api-fixture.example.org']);
+        $this->assertSame(0, Artisan::call('migrate:fresh', ['--force' => true]));
+        Mail::fake();
+        Notification::fake();
+        Queue::fake();
+        $owner = User::factory()->create();
+        $space = Environment::factory()->create(['owner_id' => $owner->id, 'primary_domain' => 'space-checkout.csl-brands.com', 'domain_verified_at' => now(), 'is_active' => true, 'is_demo' => false]);
+        $gateway = PaymentGatewaySetting::withoutGlobalScopes()->forceCreate(['environment_id' => $space->id, 'gateway_name' => 'flutterwave', 'code' => 'flutterwave', 'display_name' => 'Flutterwave', 'mode' => 'live', 'status' => true, 'settings' => ['secret_key' => Crypt::encryptString('FLWSECK-fixture'), 'webhook_secret' => Crypt::encryptString('fixture-signing-secret')]]);
+        $this->withSession(['current_environment_id' => $space->id]);
+        $product = Product::create(['name' => 'XAF course', 'slug' => 'local-pricing', 'price' => 1500, 'currency' => 'XAF', 'status' => 'active', 'environment_id' => $space->id, 'created_by' => $owner->id]);
+        $form = SalesForm::create(['environment_id' => $space->id, 'created_by' => $owner->id, 'title' => 'XAF enrollment', 'slug' => 'local-form', 'status' => 'published']);
+        $form->products()->attach($product->id);
+        $base = 'https://'.$space->primary_domain;
+        $posts = 0;
+        Http::preventStrayRequests();
+        Http::fake(function (Request $r) use (&$posts) {
+            $this->assertSame('https://api.flutterwave.com/v3/payments', $r->url());
+            $posts++;
+            $this->assertSame(0, DB::transactionLevel());
+
+            return Http::response(['status' => 'success', 'data' => ['link' => 'https://checkout.flutterwave.com/v3/hosted/pay/fixture']]);
+        });
+        $shop = $this->postJson($base.'/api/storefront/'.$space->id.'/checkout', [
+            'name' => 'Learner', 'email' => 'shop@example.org', 'billing_address' => '1 Street', 'billing_city' => 'Douala', 'billing_state' => 'Littoral', 'billing_country' => 'CM',
+            'products' => [['id' => $product->id, 'quantity' => 1]], 'payment_method' => (string) $gateway->id,
+        ]);
+        $this->assertTrue($shop->isSuccessful(), $shop->getContent());
+        $shop->assertJsonPath('data.redirect_url', 'https://checkout.flutterwave.com/v3/hosted/pay/fixture');
+        $submitted = $this->postJson($base.'/api/sales-forms/public/'.$form->slug.'/submit', ['name' => 'Learner', 'email' => 'form@example.org', 'answers' => ['city' => 'Douala']]);
+        $this->assertTrue($submitted->isSuccessful(), $submitted->getContent());
+        $payload = ['payment_method' => 'flutterwave', 'checkout_token' => $submitted->json('orders.0.checkout_token')];
+        $url = $base.'/api/sales-forms/orders/'.$submitted->json('orders.0.order_id').'/continue-payment';
+        $continued = $this->postJson($url, $payload);
+        $this->assertTrue($continued->isSuccessful(), $continued->getContent());
+        $continued->assertJsonPath('data.redirect_url', 'https://checkout.flutterwave.com/v3/hosted/pay/fixture');
+        $this->postJson($url, $payload)->assertOk();
+        $this->assertSame(2, $posts);
+        $this->assertDatabaseCount('transactions', 2);
+        $first = Transaction::withoutGlobalScopes()->where('order_id', $shop->json('data.order_id'))->firstOrFail();
+        $other = Transaction::withoutGlobalScopes()->where('order_id', $submitted->json('orders.0.order_id'))->firstOrFail();
+        Http::swap(new Factory);
+        Http::preventStrayRequests();
+        Http::fake(function (Request $r) use ($first) {
+            $this->assertSame('GET', $r->method());
+            $ref = $r['tx_ref'];
+
+            return Http::response(['status' => 'success', 'data' => ['id' => 456, 'tx_ref' => $ref, 'status' => 'successful', 'currency' => 'XAF', 'amount' => $ref === $first->gateway_transaction_id ? 1500 : 1499]]);
+        });
+        $this->assertSame(0, Artisan::call('payments:verify-pending'));
+        $this->assertSame('completed', $first->fresh()->status);
+        $this->assertSame('pending', $other->fresh()->status);
+    }
+
     public function test_space_settings_checkout_retry_and_authoritative_receipt(): void
     {
         $this->assertSame('sqlite', config('database.default'));
@@ -88,7 +151,7 @@ final class FlutterwaveSpaceCheckoutTest extends TestCase
         $post($space->id, $body, 'invalid-credential')->assertUnauthorized();
         $post($space->id, $body)->assertServiceUnavailable();
         $post($space->id, $body)->assertOk()->assertJsonPath('status', 'processed');
-        $post($space->id,$body)->assertOk()->assertJsonPath('status','duplicate');
+        $post($space->id, $body)->assertOk()->assertJsonPath('status','duplicate');
         $this->assertSame(2,$gets);
     }
 }

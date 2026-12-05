@@ -117,8 +117,34 @@ final class FlutterwaveSpaceCheckout
         ]);
     }
 
+    /** Recover a missed webhook using only the original space, merchant setting and reference. */
+    public function reconcile(Transaction $txn): string
+    {
+        $space = (int) $txn->environment_id;
+        $ref = $txn->gateway_transaction_id;
+        if ($txn->status !== 'pending' || $txn->payment_method !== self::CODE || $txn->purpose !== Transaction::PURPOSE_COURSE_SALE
+            || $txn->currency !== 'XAF' || $txn->expected_currency !== 'XAF' || ! is_string($ref)
+            || ! preg_match('/^kursa-flw-[a-f0-9-]{36}$/D', $ref)
+            || ! Order::withoutGlobalScopes()->whereKey($txn->order_id)->where('environment_id', $space)->whereNull('deleted_at')->exists()) {
+            return 'unverified';
+        }
+        $gateway = PaymentGatewaySetting::withoutGlobalScopes()->where('environment_id', $space)->where('mode', 'live')->where('code', self::CODE)->find($txn->payment_gateway_setting_id);
+        $amount = self::xaf($txn->expected_amount);
+        if (! $gateway || self::xaf($txn->total_amount) !== $amount) {
+            return 'unverified';
+        }
+        $id = $this->client($gateway)->paidIdByReference($ref, $amount);
+        if (! $id) {
+            return 'unverified';
+        }
+
+        return app(WebhookProcessor::class)->settle($txn, 'completed', 'successful', ['amount' => $amount, 'currency' => 'XAF', 'reference' => $ref, 'provider_id' => $id], null, [
+            'gateway' => self::CODE, 'provider_event_id' => $ref, 'signature_valid' => true, 'gateway_environment_id' => $space, 'event_type' => 's2s-verified',
+        ]);
+    }
+
     private function client(PaymentGatewaySetting $gateway): FlutterwaveCollectionClient
     {
-        return new FlutterwaveCollectionClient(app(Factory::class),Crypt::decryptString($gateway->getSetting('secret_key')),'live');
+        return new FlutterwaveCollectionClient(app(Factory::class), Crypt::decryptString($gateway->getSetting('secret_key')), 'live');
     }
 }

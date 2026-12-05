@@ -21,7 +21,7 @@ class VerifyPendingPayments extends Command
         $transactions = Transaction::withoutGlobalScopes()
             ->where('status', Transaction::STATUS_PENDING)
             ->where('created_at', '>=', now()->subDays(7))
-            ->whereHas('paymentGatewaySetting', fn ($query) => $query->whereIn('code', ['paypal', 'taramoney']))
+            ->whereHas('paymentGatewaySetting', fn ($query) => $query->whereIn('code', ['paypal', 'taramoney', 'flutterwave']))
             ->with('paymentGatewaySetting')
             ->orderByDesc('created_at')
             ->limit(200)
@@ -41,7 +41,7 @@ class VerifyPendingPayments extends Command
             // that always returns 'completed' — trusting it would reintroduce the
             // fail-open bug, so Lygos and all others are SKIPPED here (their webhooks
             // settle them).
-            if (! in_array($code, ['paypal', 'taramoney'], true)
+            if (! in_array($code, ['paypal', 'taramoney', 'flutterwave'], true)
                 || ($code === 'paypal' && $transaction->created_at->lt(now()->subDay()))) {
                 Log::info('[VerifyPendingPayments] Skipping gateway without a trusted status API', [
                     'gateway' => $code,
@@ -56,6 +56,16 @@ class VerifyPendingPayments extends Command
             $ageMinutes = $transaction->created_at->diffInMinutes(now());
             $retryMinutes = $ageMinutes < 60 ? 5 : ($ageMinutes < 1440 ? 30 : 360);
             if ($transaction->last_verification_attempt_at?->gt(now()->subMinutes($retryMinutes))) {
+                continue;
+            }
+
+            if ($code === 'flutterwave') {
+                DB::table('transactions')->where('id', $transaction->id)->update(['last_verification_attempt_at' => now()]);
+                try {
+                    app(\App\Services\PaymentGateways\FlutterwaveSpaceCheckout::class)->reconcile($transaction);
+                } catch (Throwable) {
+                    Log::warning('Flutterwave reconciliation pending', ['transaction_id' => $transaction->id]);
+                }
                 continue;
             }
 

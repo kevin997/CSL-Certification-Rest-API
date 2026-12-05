@@ -952,6 +952,13 @@ class PaymentService
             ];
         }
 
+        // Flutterwave's local state is updated only by a verified provider callback or reconciliation.
+        // A deleted credential must never take the legacy optimistic verification path.
+        if ($transaction->payment_method === 'flutterwave') {
+            $paid = $transaction->status === Transaction::STATUS_COMPLETED && $transaction->verified_at !== null;
+            return ['success'=>$paid,'verified'=>$paid,'status'=>$paid ? 'completed' : 'pending','transaction_id'=>$transaction->transaction_id];
+        }
+
         // The legacy gateway verification contract does not require an
         // authenticated receipt or verify its amount and currency.
         if (Order::withoutGlobalScopes()->where('environment_id', $transaction->environment_id)
