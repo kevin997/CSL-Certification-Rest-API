@@ -14,6 +14,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Laravel\Sanctum\Sanctum;
 use Mockery;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Tests\TestCase;
@@ -26,10 +27,15 @@ final class PaystackNigeriaCheckoutTest extends TestCase
         $this->assertSame(':memory:', config('database.connections.sqlite.database'));
         $this->assertSame(0, Artisan::call('migrate:fresh', ['--force'=>true]));
         config(['paystack-checkout.sandbox'=>true]);
-        $space = Environment::factory()->create();
-        $other = Environment::factory()->create();
+        $space = Environment::factory()->create(['primary_domain'=>'paystack-fixture-a.csl-brands.com','domain_verified_at'=>now(),'is_active'=>true]);
+        $other = Environment::factory()->create(['primary_domain'=>'paystack-fixture-b.csl-brands.com','domain_verified_at'=>now(),'is_active'=>true]);
         $learner = User::factory()->create();
-        session(['current_environment_id'=>$space->id]);
+        DB::table('environment_user')->insert([
+            ['environment_id'=>$space->id, 'user_id'=>$learner->id, 'role'=>'learner'],
+            ['environment_id'=>$other->id, 'user_id'=>$learner->id, 'role'=>'learner'],
+        ]);
+        $this->withSession(['current_environment_id'=>$space->id]);
+        Sanctum::actingAs($learner);
 
         $gateway = PaymentGatewaySetting::withoutGlobalScopes()->forceCreate([
             'environment_id'=>$space->id,'gateway_name'=>'Paystack','code'=>'paystack','status'=>true,'mode'=>'sandbox',
@@ -75,21 +81,29 @@ final class PaystackNigeriaCheckoutTest extends TestCase
         $service = app(PaystackNigeriaCheckout::class);
         $this->assertStatusException(404, fn () => $service->start($other->id, $learner->id, $id));
         $this->assertStatusException(404, fn () => $service->start($space->id, $learner->id+1, $id));
-        $this->assertSame('reconcile', $service->start($space->id, $learner->id, $id)['status']);
+        $url = 'https://'.$space->primary_domain.'/api/payments/paystack/sandbox/'.$id.'/start';
+        config(['paystack-checkout.sandbox'=>false]);
+        $this->postJson($url)->assertNotFound();
+        config(['paystack-checkout.sandbox'=>true]);
+        $this->postJson(str_replace($space->primary_domain,$other->primary_domain,$url))->assertNotFound();
+        $this->postJson($url)->assertAccepted()->assertJsonPath('data.status', 'reconcile');
         $ref = DB::table('transactions')->where('id',$id)->value('gateway_transaction_id');
-        $this->assertSame('reconcile', $service->start($space->id, $learner->id, $id)['status']);
+        $this->postJson($url)->assertAccepted()->assertJsonPath('data.order_id', (string) $order->id);
         $this->assertSame($ref, DB::table('transactions')->where('id',$id)->value('gateway_transaction_id'));
         $this->assertSame(1, $n);
         $body = json_encode(['event'=>'charge.success','data'=>['reference'=>$ref]], JSON_THROW_ON_ERROR);
         $now = now()->timestamp;
         $signature = "t=$now,v1=whk_fixture:".hash_hmac('sha512', "$now.$body", 'whsec_fixture');
-        $this->assertStatusException(404, fn () => $service->acceptSignedWebhook($other->id,$body,$signature));
-        $this->assertStatusException(401, fn () => $service->acceptSignedWebhook($space->id,$body.' ',$signature));
+        $post = fn (int $tenant,string $raw) => $this->call('POST',
+            'https://'.$space->primary_domain.'/api/webhooks/paystack/sandbox/'.$tenant, [], [], [],
+            ['CONTENT_TYPE'=>'application/json','HTTP_ACCEPT'=>'application/json','HTTP_PAYSTACK_SIGNATURE'=>$signature], $raw);
+        $post($other->id,$body)->assertNotFound();
+        $post($space->id,$body.' ')->assertUnauthorized();
         $this->assertSame(0, $gets);
-        $this->assertSame('unverified', $service->acceptSignedWebhook($space->id,$body,$signature));
+        $post($space->id,$body)->assertServiceUnavailable()->assertJsonPath('status','unverified');
         $this->assertSame('pending', DB::table('transactions')->where('id',$id)->value('status'));
-        $this->assertSame('processed', $service->acceptSignedWebhook($space->id,$body,$signature));
-        $this->assertSame('duplicate', $service->acceptSignedWebhook($space->id,$body,$signature));
+        $post($space->id,$body)->assertOk()->assertJsonPath('status','processed');
+        $post($space->id,$body)->assertOk()->assertJsonPath('status','duplicate');
         $this->assertSame(2, $gets);
     }
 
