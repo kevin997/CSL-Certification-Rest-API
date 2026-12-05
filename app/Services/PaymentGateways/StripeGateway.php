@@ -258,14 +258,14 @@ class StripeGateway implements PaymentGatewayInterface
             if ($transaction->payment_method !== 'stripe' || !$transaction->environment_id || !$transaction->order_id
                 || (string) $transaction->payment_gateway_setting_id !== (string) $this->settings->getKey()
                 || (string) $transaction->environment_id !== (string) $this->settings->environment_id
-                || !in_array($this->settings->mode, ['sandbox', 'live'], true)
+                || $this->settings->mode !== 'live'
                 || in_array(strtoupper($transaction->currency), ['BHD','JOD','KWD','OMR','TND'], true)) {
                 return $this->unverified();
             }
             $receipt = $this->stripeClient->paymentIntents->retrieve($transactionId, []);
             $amount = StripeTierAmount::fromMajorUnits((string) $transaction->total_amount, (string) $transaction->currency);
             if (($receipt->id ?? null) !== $transactionId || ($receipt->status ?? null) !== 'succeeded'
-                || ($receipt->livemode ?? null) !== ($this->settings->mode === 'live')
+                || ($receipt->livemode ?? null) !== true
                 || ($receipt->currency ?? null) !== strtolower($transaction->currency)
                 || ($receipt->amount ?? null) !== $amount || ($receipt->amount_received ?? null) !== $amount
                 || (string) ($receipt->metadata->transaction_id ?? '') !== (string) $transaction->getKey()
