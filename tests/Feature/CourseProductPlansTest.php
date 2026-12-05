@@ -6,8 +6,10 @@ use App\Http\Controllers\Api\CourseProductPlanController;
 use App\Http\Middleware\EnsureAcademyStaff;
 use App\Models\CourseProductPlan;
 use App\Models\Environment;
+use App\Models\SalesForm;
 use App\Models\User;
 use App\Services\Subscriptions\PlanCheckoutGate;
+use App\Services\Subscriptions\SalesFormTierIntent;
 use App\Services\Subscriptions\SubscriptionTierQuote;
 use App\Support\Tenancy\EnvironmentContext;
 use App\Support\Tenancy\EnvironmentResolver;
@@ -50,6 +52,21 @@ final class CourseProductPlansTest extends TestCase
         $quote = app(SubscriptionTierQuote::class);
         $this->assertSame($terms, DB::transaction(fn () => $quote->forPurchase($space->id, $p, $created['id'], $learner->id)));
         $this->assertFalse(config('subscription-checkout.signed_in_tiers'));
+
+        $form = SalesForm::create(['environment_id' => $space->id, 'created_by' => $user->id,
+            'title' => 'Fixture form', 'slug' => 'fixture-form', 'status' => 'published']);
+        $form->products()->attach($p);
+        $intents = app(SalesFormTierIntent::class);
+        $intentId = $intents->issue($space->id, $learner->id, $form->slug, $p, $created['id']);
+        $intent = DB::transaction(fn () => $intents->lockForCheckout($intentId, $space->id, $learner->id));
+        $this->assertSame($form->id, $intent->sales_form_id);
+        $this->assertSame($terms, json_decode($intent->terms, true));
+        try {
+            DB::transaction(fn () => $intents->lockForCheckout($intentId, $space->id, $user->id));
+            $this->fail('Another learner must not be able to access the checkout intent.');
+        } catch (NotFoundHttpException) {
+            $this->assertTrue(true);
+        }
 
         $this->assertDatabaseCount('orders', 0);
         $r->merge(['active' => false]);
