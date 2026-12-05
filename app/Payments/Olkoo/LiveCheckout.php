@@ -53,6 +53,9 @@ final class LiveCheckout
                     && LiveQuote::minor($current->getRawOriginal('total_amount'), $existing->source_currency) === (int) $existing->source_amount_minor
                     ? $existing : null;
             }
+            if (! LiveOfferScope::allows($current, $scope['business_id'], $scope['application_id'])) {
+                return null;
+            }
             $quote = LiveQuote::forOrder($current);
             if ($quote === null || $quote['amount_xaf'] !== $displayed) {
                 return null;

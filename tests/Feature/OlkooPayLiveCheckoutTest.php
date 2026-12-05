@@ -112,6 +112,56 @@ final class OlkooPayLiveCheckoutTest extends TestCase
         }
     }
 
+    public function test_an_unapproved_offer_under_the_same_tenant_never_starts_a_deposit(): void
+    {
+        [$order, $gateway] = $this->orders();
+        $rail = \Mockery::mock(LivePaymentClient::class);
+        $rail->shouldReceive('ready')->andReturnTrue();
+        $rail->shouldNotReceive('start');
+        $rail->shouldNotReceive('read');
+        $scope = config('olkoo-pay-live.approved_offers');
+        $id = DB::table('products')->insertGetId([
+            'environment_id' => $order->environment_id, 'created_by' => $order->user_id,
+            'name' => 'External demo', 'slug' => 'external-demo', 'price' => 2500,
+            'currency' => 'XAF', 'status' => 'active',
+        ]);
+        DB::table('order_items')->where('order_id', $order->id)->update(['product_id' => $id]);
+        $this->assertNotNull($scope);
+        $checkout = new LiveCheckout($rail);
+        $this->assertFalse($checkout->start($order, $gateway, [
+            'olkoo_confirmed' => true, 'olkoo_payer_phone' => '237600000000', 'olkoo_amount_xaf' => 2500,
+        ])['success']);
+        $this->assertDatabaseCount('olkoo_pay_live_intents', 0);
+    }
+
+    public function test_approval_for_one_sales_form_does_not_extend_to_another_form_for_the_same_product(): void
+    {
+        [$order] = $this->orders();
+        $business = config('olkoo-pay-live.business_id');
+        $app = config('olkoo-pay-live.application_id');
+        $offer = function (string $status) use ($order): array {
+            $form = DB::table('sales_forms')->insertGetId([
+                'environment_id' => $order->environment_id, 'created_by' => $order->user_id,
+                'title' => 'Synthetic form', 'slug' => (string) Str::uuid(), 'status' => $status,
+            ]);
+            $submission = DB::table('sales_form_submissions')->insertGetId([
+                'sales_form_id' => $form, 'environment_id' => $order->environment_id,
+                'access_code' => (string) Str::uuid(), 'answers' => '{}',
+            ]);
+            return [$form, $submission];
+        };
+        [$approved, $approvedSubmission] = $offer('published');
+        [, $otherSubmission] = $offer('published');
+        $product = DB::table('order_items')->where('order_id', $order->id)->value('product_id');
+        config(['olkoo-pay-live.approved_offers' => implode(':', [$order->environment_id, $business, $app, $product, 'form-'.$approved])]);
+        $order->type = Order::TYPE_SALES_FORM;
+        $order->sales_form_submission_id = $approvedSubmission;
+        $this->assertTrue(\App\Payments\Olkoo\LiveOfferScope::allows($order, $business, $app));
+        $this->assertFalse(\App\Payments\Olkoo\LiveOfferScope::allows($order, $business, (string) Str::uuid()));
+        $order->sales_form_submission_id = $otherSubmission;
+        $this->assertFalse(\App\Payments\Olkoo\LiveOfferScope::allows($order, $business, $app));
+    }
+
     private function orders(): array
     {
         $environment = Environment::factory()->create();
@@ -134,6 +184,18 @@ final class OlkooPayLiveCheckoutTest extends TestCase
             'payment_method' => 'olkoo_pay',
         ]);
 
-        return [$make($environment), $setting, $make($other)];
+        $order = $make($environment);
+        $product = DB::table('products')->insertGetId([
+            'environment_id' => $environment->id, 'created_by' => $buyer->id,
+            'name' => 'CSL fixture', 'slug' => 'csl-fixture-'.Str::random(8), 'price' => 2500,
+            'currency' => 'XAF', 'status' => 'active',
+        ]);
+        DB::table('order_items')->insert([
+            'order_id' => $order->id, 'product_id' => $product, 'quantity' => 1, 'price' => 2500, 'total' => 2500,
+        ]);
+        config(['olkoo-pay-live.approved_offers' => implode(':', [$environment->id,
+            config('olkoo-pay-live.business_id'), config('olkoo-pay-live.application_id'), $product, 'storefront'])]);
+
+        return [$order, $setting, $make($other)];
     }
 }

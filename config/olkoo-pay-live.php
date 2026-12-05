@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'approved_offers' => env('OLKOO_PAY_LIVE_APPROVED_OFFERS', ''),
     'minimum_xaf' => env('OLKOO_PAY_LIVE_MINIMUM_XAF'),
     'maximum_xaf' => env('OLKOO_PAY_LIVE_MAXIMUM_XAF'),
     'usd_offer_environment_id' => env('OLKOO_PAY_LIVE_USD_OFFER_ENVIRONMENT_ID'),

@@ -74,6 +74,13 @@ final class LiveQuote
             'order_id' => $order->id, 'environment_id' => $order->environment_id,
         ])->value('amount_minor');
 
-        return $bound === null ? (self::forOrder($order)['amount_xaf'] ?? null) : (int) $bound;
+        if ($bound !== null) {
+            return (int) $bound;
+        }
+        $binding = LiveCheckout::binding((int) $order->environment_id);
+        if ($binding === null || ! LiveOfferScope::allows($order, $binding['business'], $binding['app'])) {
+            return null;
+        }
+        return self::forOrder($order)['amount_xaf'] ?? null;
     }
 }
