@@ -102,6 +102,11 @@ final class FlutterwaveSpaceCheckout
         if (($data['event'] ?? null) !== 'charge.completed') {
             return 'ignored';
         }
+        // v3 may deliver one failed notification per attempt on a still-reusable hosted link.
+        // Acknowledge it without failing the whole order or opening a second charge.
+        if (in_array($data['data']['status'] ?? null, ['failed', 'cancelled'], true)) {
+            return 'ignored';
+        }
         if ($txn->status === Transaction::STATUS_COMPLETED) {
             return 'duplicate';
         }

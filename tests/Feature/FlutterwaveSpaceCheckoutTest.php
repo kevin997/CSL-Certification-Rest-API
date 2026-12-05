@@ -149,9 +149,12 @@ final class FlutterwaveSpaceCheckoutTest extends TestCase
         $post = fn ($env, $raw, $hash = null) => $this->call('POST', $url.'/api/webhooks/flutterwave/'.$env, [], [], [], ['CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json', 'HTTP_VERIF_HASH' => $hash ?? $sig], $raw);
         $post($other->id, $body)->assertNotFound();
         $post($space->id, $body, 'invalid-credential')->assertUnauthorized();
+        $failed = json_encode(['event' => 'charge.completed', 'data' => ['id' => 123, 'tx_ref' => $ref, 'status' => 'failed']], JSON_THROW_ON_ERROR);
+        $post($space->id, $failed)->assertOk()->assertJsonPath('status', 'ignored');
+        $this->assertSame('pending', DB::table('transactions')->where('gateway_transaction_id', $ref)->value('status'));
         $post($space->id, $body)->assertServiceUnavailable();
         $post($space->id, $body)->assertOk()->assertJsonPath('status', 'processed');
-        $post($space->id, $body)->assertOk()->assertJsonPath('status','duplicate');
-        $this->assertSame(2,$gets);
+        $post($space->id, $body)->assertOk()->assertJsonPath('status', 'duplicate');
+        $this->assertSame(2, $gets);
     }
 }

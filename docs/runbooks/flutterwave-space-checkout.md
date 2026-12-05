@@ -1,0 +1,11 @@
+# Flutterwave Standard v3: XAF collections for a KURSA space
+
+An owner of an active, verified training space can connect a live Flutterwave merchant account. The account must be authorized by Flutterwave for XAF mobile-money collections. A key saved in KURSA is not proof of provider onboarding or a successful payment. This release supports ordinary XAF orders from the storefront and marketing forms; it does not enable subscription plans through Flutterwave, payouts, refunds, bank transfers, or automatic debits.
+
+1. In the space's payment settings, add Flutterwave, choose Live, and enter that merchant's v3 secret key and webhook secret hash. Neither a public key nor an encryption key is needed for hosted Standard checkout.
+2. Copy the webhook URL shown by KURSA into Flutterwave and configure the same secret hash. Do not send credentials in chat. Saving the connection does not require a test charge.
+3. Learners select Flutterwave for a whole-XAF order, authorize payment on Flutterwave, and return to a read-only KURSA status screen. Existing defaults do not change unless the instructor explicitly chooses a new default.
+4. KURSA requires the v3 webhook verif-hash and then looks up the receipt with the original space's merchant key; a redirect is not settlement. The existing payments:verify-pending scheduler recovers paid attempts by authenticating a reference lookup when the webhook was missed.
+5. Reopening a pending order reuses the link. A declined attempt may be retried on that link. A timeout, cancellation or unverified reference is not proof that funds cannot still arrive. If the link is unavailable, reconcile the original Flutterwave reference before issuing another payment or changing credentials. A space cannot rotate these keys while an attempt is pending. Do not mark an order paid based on an email or screenshot.
+
+Provider references: [Hosted checkout](https://developer.flutterwave.com/docs/collections-inflow/flutterwave-standard), [v3 webhooks](https://developer.flutterwave.com/docs/webhooks), [transaction verification](https://developer.flutterwave.com/docs/transaction-verification), [verify by merchant reference](https://developer.flutterwave.com/api/transactions/verify-transaction-with-tx-ref).
