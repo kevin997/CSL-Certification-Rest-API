@@ -30,12 +30,12 @@ final class StripeGenericReceiptTest extends TestCase
             public int $calls = 0;
             public function retrieve(string $id, array $params): object { ++$this->calls; return $this->receipt; }
         };
-        $baseline = ['id'=>'pi_A123','status'=>'succeeded','currency'=>'usd','livemode'=>false,
+        $baseline = ['id'=>'pi_A123','status'=>'succeeded','currency'=>'usd','livemode'=>true,
             'amount'=>450,'amount_received'=>450,'metadata'=>(object)['transaction_id'=>'10','order_id'=>'21','environment_id'=>'3']];
         $service->receipt = (object)$baseline;
         $gateway = new class extends StripeGateway {
             public function inject($service): void {
-                $this->settings = (new PaymentGatewaySetting())->forceFill(['id'=>7,'environment_id'=>3,'mode'=>'sandbox']);
+                $this->settings = (new PaymentGatewaySetting())->forceFill(['id'=>7,'environment_id'=>3,'mode'=>'live']);
                 $this->stripeClient = (object)['paymentIntents'=>$service];
             }
         };
@@ -45,7 +45,7 @@ final class StripeGenericReceiptTest extends TestCase
         $this->assertFalse($gateway->verifyPayment('ch_A123')['verified']);
         $this->assertSame(0,$service->calls);
         $this->assertTrue($gateway->verifyPayment('pi_A123')['verified']);
-        foreach ([['status'=>'requires_capture'],['status'=>'processing'],['livemode'=>true],['id'=>'pi_B123'],
+        foreach ([['status'=>'requires_capture'],['status'=>'processing'],['livemode'=>false],['id'=>'pi_B123'],
             ['currency'=>'eur'],['amount_received'=>449],['amount'=>451],['metadata'=>(object)[]],
             ['metadata'=>(object)['transaction_id'=>10,'order_id'=>21,'environment_id'=>99]]] as $delta) {
             $service->receipt = (object)($delta+$baseline);
