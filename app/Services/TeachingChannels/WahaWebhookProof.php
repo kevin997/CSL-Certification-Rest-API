@@ -19,7 +19,7 @@ final class WahaWebhookProof
         if (($data['event'] ?? null) !== 'message' || ($data['session'] ?? null) !== $session
             || !is_string($data['id'] ?? null) || !preg_match('/^evt_[A-Za-z0-9_-]{1,120}$/D', $data['id'])
             || !is_array($m) || ($m['fromMe'] ?? null) !== false || ($m['isForwarded'] ?? false) !== false
-            || !is_string($m['from'] ?? null) || !preg_match('/^[1-9][0-9]{5,14}@c\.us$/D', $m['from'])
+            || !is_string($m['from'] ?? null) || !preg_match('/^(?:[1-9][0-9]{5,14}@c\.us|[1-9][0-9]{0,19}@lid)$/D', $m['from'])
             || !is_string($m['body'] ?? null) || !preg_match('/^([A-Za-z0-9_-]{43})$/D', $m['body'], $claim)) {
             return null;
         }

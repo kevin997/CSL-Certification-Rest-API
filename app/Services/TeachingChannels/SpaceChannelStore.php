@@ -3,6 +3,7 @@
 namespace App\Services\TeachingChannels;
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\UniqueConstraintViolationException;
 use InvalidArgumentException;
 
 /** Internal persistence only. Callers derive actor, tenant and course permissions from authenticated membership. */
@@ -20,6 +21,32 @@ final class SpaceChannelStore
             'tenant_id' => $space, 'channel' => $channel,
             'encrypted_provider_ref' => $providerReference === null ? null : encrypt($providerReference),
         ]);
+    }
+
+    /** Reserve the stable identity from a trusted getMe response before changing the bot's webhook. */
+    public function claimTelegramBot(int $space, int $connection, string $verifiedBotId): bool
+    {
+        if (! preg_match('/^[1-9][0-9]{0,19}$/D', $verifiedBotId)) {
+            return false;
+        }
+
+        try {
+            return $this->db->transaction(function () use ($space, $connection, $verifiedBotId) {
+                $query = $this->connection($space, $connection)->where('channel', 'telegram');
+                $record = (clone $query)->lockForUpdate()->first();
+                if (! $record) {
+                    return false;
+                }
+                if ($record->telegram_bot_id !== null) {
+                    return $record->telegram_bot_id === $verifiedBotId;
+                }
+
+                return $query->whereNull('telegram_bot_id')->update(['telegram_bot_id' => $verifiedBotId]) === 1;
+            });
+        } catch (UniqueConstraintViolationException) {
+            // Another space owns this bot. Do not register or change a provider webhook.
+            return false;
+        }
     }
 
     public function optIn(int $space, int $connection, int $learner, string $claim, int $now): bool

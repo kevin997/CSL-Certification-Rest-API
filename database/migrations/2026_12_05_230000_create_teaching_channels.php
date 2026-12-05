@@ -13,6 +13,7 @@ return new class extends Migration {
             $t->enum('channel', ['whatsapp', 'telegram']);
             // No plaintext provider tokens. Provisioning supplies an encrypted reference.
             $t->text('encrypted_provider_ref')->nullable();
+            $t->string('telegram_bot_id', 20)->nullable()->unique();
             $t->unique(['tenant_id', 'channel']);
             $t->unique(['tenant_id', 'id']);
         });

@@ -62,9 +62,15 @@ final class TeachingSpacePersistenceTest extends TestCase
             } catch (PDOException $e) {
                 self::assertSame('23000', $e->getCode());
             }
+            self::assertTrue($store->claimTelegramBot(1, $connections[1], '301'));
+            self::assertTrue($store->claimTelegramBot(1, $connections[1], '301'));
+            self::assertFalse($store->claimTelegramBot(2, $connections[2], '301'));
+            self::assertFalse($store->claimTelegramBot(1, $connections[2], '302'));
+            self::assertTrue($store->claimTelegramBot(2, $connections[2], '302'));
             self::assertFalse($store->disconnect(1, $connections[2]));
             self::assertTrue($store->disconnect(1, $connections[1]));
             self::assertSame([2], $db->table('teaching_subscriptions')->pluck('tenant_id')->all());
+            self::assertSame('302', $db->table('teaching_connections')->where('tenant_id',2)->value('telegram_bot_id'));
             $claim = $binding->issue(2, $connections[2], 1, $clock);
             $store->optOut(2, $connections[2], 1);
             self::assertFalse($binding->consume($claim, 2, $connections[2], 1, 'encrypted-peer', true, $clock));

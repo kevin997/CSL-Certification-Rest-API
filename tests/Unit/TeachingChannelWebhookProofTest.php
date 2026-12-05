@@ -32,6 +32,11 @@ final class TeachingChannelWebhookProofTest extends TestCase
         $raw = json_encode($d);
         $sig = hash_hmac('sha512',$raw,$s);
         self::assertSame(11,Wa::verify(11,12,'teach-a',$s,'sha512',$sig,$raw)['tenant']);
+        self::assertSame('15550101234@c.us', Wa::verify(11,12,'teach-a',$s,'sha512',$sig,$raw)['peer']);
+        $lid = $d;
+        $lid['payload']['from'] = '111111111111111@lid';
+        $lidRaw = json_encode($lid, JSON_THROW_ON_ERROR);
+        self::assertSame('111111111111111@lid', Wa::verify(11,12,'teach-a',$s,'sha512',hash_hmac('sha512',$lidRaw,$s),$lidRaw)['peer']);
         self::assertNull(Wa::verify(21,22,'teach-b',$s,'sha512',$sig,$raw));
         self::assertNull(Wa::verify(11,12,'teach-a',$s,'sha512',$sig,$raw.' '));
         self::assertNull(Wa::verify(21,22,'teach-a',str_repeat('b',40),'sha512',$sig,$raw));
