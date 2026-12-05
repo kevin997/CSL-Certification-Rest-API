@@ -2,9 +2,7 @@
 
 namespace Tests\Feature;
 
-use App\Events\OrderCompleted;
 use App\Events\UserCreatedDuringCheckout;
-use App\Listeners\ProcessOrderItems;
 use App\Models\Environment;
 use App\Models\Order;
 use App\Models\PaymentGatewaySetting;
@@ -66,7 +64,7 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         $form->products()->attach($product);
 
         $gateway = PaymentGatewaySetting::withoutGlobalScopes()->forceCreate(['environment_id'=>$e->id,
-            'gateway_name'=>'Fixture Stripe','code'=>'stripe','status'=>true,'is_default'=>true,'mode'=>'sandbox','settings'=>[]]);
+            'gateway_name'=>'Fixture Stripe','code'=>'stripe','status'=>true,'is_default'=>true,'mode'=>'sandbox','settings'=>['api_key'=>'sk_test_only','webhook_secret'=>'whsec_fixture']]);
         $fake = \Mockery::mock(PaymentGatewayInterface::class);
         $fake->shouldReceive('createPayment')->once()->withArgs(fn (Transaction $payment, array $ignored) =>
             DB::transactionLevel() === 0 && $payment->currency === 'XAF' && bccomp((string) $payment->total_amount, '1000.00', 2) === 0
@@ -114,8 +112,26 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         ])->assertConflict()->assertJsonPath('code', 'payment_status_unverified');
         $this->assertDatabaseHas('transactions', ['id'=>$txn->id, 'transaction_id'=>$txn->transaction_id, 'status'=>'pending']);
 
-        DB::table('transactions')->where('order_id',$o->id)->update(['status'=>'completed','verified_at'=>now(),'paid_at'=>now(),'gateway_transaction_id'=>'fixture-receipt']);
-        (new ProcessOrderItems)->handle(new OrderCompleted($o));
+        $webhook = $base.'/payments/transactions/webhook/stripe/'.$e->id;
+        $receipt = ['id'=>'pi_fixture','object'=>'payment_intent','status'=>'succeeded','currency'=>'xaf',
+            'metadata'=>['transaction_id'=>(string) $txn->id,'order_id'=>(string) $o->id,'environment_id'=>(string) $e->id]];
+        $postReceipt = function (string $eventId, int $amount) use ($webhook, $receipt) {
+            $body = json_encode(['id'=>$eventId,'type'=>'payment_intent.succeeded',
+                'data'=>['object'=>$receipt + ['amount'=>$amount, 'amount_received'=>$amount]]], JSON_THROW_ON_ERROR);
+            $timestamp = time();
+            $signature = hash_hmac('sha256', $timestamp.'.'.$body, 'whsec_fixture');
+
+            return $this->call('POST', $webhook, [], [], [], [
+                'CONTENT_TYPE'=>'application/json','HTTP_ACCEPT'=>'application/json',
+                'HTTP_STRIPE_SIGNATURE'=>'t='.$timestamp.',v1='.$signature,
+            ], $body);
+        };
+        $postReceipt('evt_wrong_amount', 100000)->assertOk()->assertJsonPath('status', 'failed');
+        $this->assertFalse((new PaidCoursePeriods)->allowsTemplate($e->id,$u->id,$template,$course));
+        $postReceipt('evt_correct_amount', 1000)->assertOk()->assertJsonPath('status', 'processed');
+        $postReceipt('evt_correct_amount', 1000)->assertOk()->assertJsonPath('status', 'duplicate');
+        $this->assertDatabaseHas('transactions', ['id'=>$txn->id, 'gateway_transaction_id'=>'pi_fixture','status'=>'completed']);
+        $this->assertDatabaseCount('paid_course_periods', 1);
         $this->assertDatabaseHas('sales_form_submissions', ['id'=>$o->sales_form_submission_id,'status'=>'completed']);
         $this->assertTrue((new PaidCoursePeriods)->allowsTemplate($e->id,$u->id,$template,$course));
         $expires = DB::table('paid_course_periods')->where('course_id',$course)->value('ends_at');

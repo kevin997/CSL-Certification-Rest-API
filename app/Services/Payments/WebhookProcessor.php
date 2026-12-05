@@ -7,6 +7,7 @@ use App\Models\PaymentAttempt;
 use App\Models\ProviderEvent;
 use App\Models\Transaction;
 use App\Services\PaymentService;
+use App\Services\Subscriptions\StripeTierReceipt;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -97,7 +98,11 @@ class WebhookProcessor
         }
 
         // ---- Step 4: validate amount / currency / merchant / environment ----
-        $mismatch = $this->detectMismatch($transaction, $payload, $options);
+        $stripeTier = $outcome === 'completed' && $transaction->payment_method === 'stripe'
+            && $transaction->order?->hasSubscriptionTier();
+        $mismatch = $stripeTier
+            ? (StripeTierReceipt::matches($transaction, $payload, $options) ? null : 'Stripe subscription receipt mismatch')
+            : $this->detectMismatch($transaction, $payload, $options);
         if ($mismatch !== null) {
             $event->status = ProviderEvent::STATUS_FAILED;
             $event->save();
@@ -114,7 +119,7 @@ class WebhookProcessor
 
         try {
             // ---- Steps 5-8: lock, idempotent/monotonic check, settle -------
-            $result = DB::transaction(function () use ($transaction, $outcome, $gatewayStatus, $payload, $notes, $event) {
+            $result = DB::transaction(function () use ($transaction, $outcome, $gatewayStatus, $payload, $notes, $event, $stripeTier, $options) {
                 /** @var Transaction $locked */
                 $locked = Transaction::withoutGlobalScopes()
                     ->whereKey($transaction->id)
@@ -131,6 +136,9 @@ class WebhookProcessor
                 ];
 
                 if ($outcome === 'completed') {
+                    if ($stripeTier && ! StripeTierReceipt::matches($locked, $payload, $options)) {
+                        return 'skipped';
+                    }
                     // Step 6: idempotent — already completed, do not re-fulfil.
                     if ($current === Transaction::STATUS_COMPLETED) {
                         return 'skipped';
@@ -157,6 +165,9 @@ class WebhookProcessor
                     $this->markLatestAttemptPaid($locked, $event->id);
 
                     // Step 8: settle + fulfil (reuses PaymentService internals).
+                    if ($stripeTier && ! $locked->gateway_transaction_id) {
+                        $locked->gateway_transaction_id = $payload['id'];
+                    }
                     $this->paymentService->applySettlement($locked, $gatewayStatus, $payload);
 
                     // Phase 4: environment-licence transactions activate/extend the

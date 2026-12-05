@@ -595,7 +595,7 @@ class TransactionController extends Controller
             switch ($eventType) {
                 case 'payment_intent.succeeded':
                 case 'charge.succeeded':
-                    return $this->handleStripePaymentSuccess($event->data->object ?? $event['data']['object'], $gatewaySettings);
+                    return $this->handleStripePaymentSuccess($event->data->object ?? $event['data']['object'], $gatewaySettings, $eventType, $event->id ?? null);
 
                 case 'payment_intent.payment_failed':
                 case 'charge.failed':
@@ -654,7 +654,7 @@ class TransactionController extends Controller
      * @param  PaymentGatewaySetting  $gatewaySettings  Payment gateway settings
      * @return JsonResponse
      */
-    private function handleStripePaymentSuccess($paymentIntent, $gatewaySettings)
+    private function handleStripePaymentSuccess($paymentIntent, $gatewaySettings, ?string $eventType = null, ?string $eventId = null)
     {
         // Extract payment intent ID from object
         $paymentIntentId = $paymentIntent->id ?? $paymentIntent['id'] ?? null;
@@ -702,6 +702,21 @@ class TransactionController extends Controller
         }
 
         $payload = is_array($paymentIntent) ? $paymentIntent : json_decode(json_encode($paymentIntent), true);
+        if ($transaction->order?->hasSubscriptionTier() && $eventType === 'charge.succeeded') {
+            return response()->json(['status' => 'success', 'message' => 'Awaiting the subscription PaymentIntent receipt']);
+        }
+        if ($transaction->order?->hasSubscriptionTier()) {
+            if (! $eventId || ! is_array($payload)) {
+                return response()->json(['status' => 'error', 'message' => 'Missing subscription receipt'], 422);
+            }
+            $result = app(WebhookProcessor::class)->settle($transaction, 'completed', (string) ($payload['status'] ?? ''),
+                $payload, null, [
+                    'gateway' => 'stripe', 'event_type' => $eventType, 'provider_event_id' => $eventId,
+                    'gateway_setting_id' => $gatewaySettings->id, 'signature_valid' => true,
+                ]);
+
+            return response()->json(['status' => $result]);
+        }
         $this->processCompletedWebhookTransaction(
             $transaction,
             $paymentIntent->status ?? $paymentIntent['status'] ?? 'succeeded',
