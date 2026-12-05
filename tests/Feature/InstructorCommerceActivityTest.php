@@ -84,4 +84,34 @@ final class InstructorCommerceActivityTest extends TestCase
             'order_number'=>'ORDER-OUTAGE','type'=>'storefront','status'=>'pending','total_amount'=>1000,'currency'=>'XAF']));
         $this->assertDatabaseHas('orders', ['id'=>$o->id,'order_number'=>'ORDER-OUTAGE']);
     }
+
+    public function test_normalized_tara_receipt_keeps_usd_order_identity(): void
+    {
+        self::assertSame('sqlite', config('database.default'));
+        self::assertSame(':memory:', config('database.connections.sqlite.database'));
+        self::assertSame(0, Artisan::call('migrate:fresh', ['--force' => true]));
+        Queue::fake();
+        Event::fake([EnvironmentNotification::class]);
+        $space = Environment::factory()->create();
+        $buyer = User::factory()->create();
+        $order = Order::withoutGlobalScopes()->create(['environment_id'=>$space->id, 'user_id'=>$buyer->id,
+            'order_number'=>'ORDER-USD-XAF-EXAMPLE', 'type'=>'sales_form','status'=>'pending','total_amount'=>10,'currency'=>'USD']);
+        $row = [
+            'environment_id'=>$space->id,'order_id'=>$order->id,'status'=>'completed',
+            'transaction_id'=>(string) Str::uuid(),'payment_method'=>'taramoney',
+            'amount'=>10,'total_amount'=>10,'currency'=>'USD','expected_amount'=>10,'expected_currency'=>'USD',
+            'converted_amount'=>6000,'target_currency'=>'XAF','source_currency'=>'USD',
+            'purpose'=>'course_sale','verified_at'=>now(),'paid_at'=>now(),'gateway_transaction_id'=>'tara-fixture',
+            'gateway_response'=>json_encode(['paid_amount_xaf'=>6000,'amount'=>10,'currency'=>'USD']),
+        ];
+        $id = DB::table('transactions')->insertGetId($row);
+        $push = $this->mock(PushNotificationService::class);
+        $push->shouldReceive('sendToUser')->once()->withArgs(fn ($tenant, $recipient, $payload) =>
+            $tenant === $space->id && $recipient === $space->owner_id && !isset($payload['data']['order_id']));
+        $event = new RecordInstructorCommerceActivity($space->id,$order->id,$id);
+        $event->handle($push);
+        $event->handle($push);
+        $this->assertDatabaseCount('user_notifications', 1);
+        $this->assertDatabaseHas('user_notifications', ['environment_id'=>$space->id,'type'=>'instructor_payment_confirmed']);
+    }
 }
