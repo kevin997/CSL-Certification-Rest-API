@@ -5,7 +5,7 @@ namespace App\Support\Tenancy;
 final class ManagedDnsPlan
 {
     /** No network or state changes. Inputs are supplied by the operator command. */
-    public static function inspect(string $host, int $space, array $assignment, iterable $owners, callable $readZone): string
+    public static function inspect(string $host, int $space, array|callable $assignment, iterable $owners, callable $readZone): string
     {
         if (!preg_match('/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.getkursa\.space$/D', $host, $m)
             || ! TenantDomain::isValidLabel($m[1]) || TenantDomain::isReservedLabel($m[1])
@@ -22,6 +22,9 @@ final class ManagedDnsPlan
         }
         if (array_keys($ids) !== [$space]) {
             return 'hold: missing or conflicting space ownership';
+        }
+        if (is_callable($assignment)) {
+            $assignment = $assignment();
         }
         $target = strtolower(rtrim((string)($assignment['target'] ?? ''), '.'));
         if (($assignment['space_id'] ?? null) !== $space || ($assignment['host'] ?? '') !== $host ||

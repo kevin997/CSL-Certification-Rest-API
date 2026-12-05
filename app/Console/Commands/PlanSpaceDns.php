@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\Environment;
 use App\Support\Tenancy\ManagedDnsPlan;
+use App\Support\Tenancy\VercelDomainPreflight;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Http;
 
@@ -26,7 +27,16 @@ final class PlanSpaceDns extends Command
             }
         })();
         try {
-            $result = ManagedDnsPlan::inspect($host, $space, config('managed_dns.assignments', [])[$host] ?? [], $owners, static function () {
+            $assignment = static function () use ($host, $space): array {
+                $vercel = app(VercelDomainPreflight::class);
+                $token = trim((string) config('managed_dns.vercel_token'));
+                if (! $vercel->canRead($token)) {
+                    return config('managed_dns.assignments', [])[$host] ?? [];
+                }
+                return $vercel->assignment($host, $space, $token,
+                    (string) config('managed_dns.vercel_project_id'), (string) config('managed_dns.vercel_team_slug'));
+            };
+            $result = ManagedDnsPlan::inspect($host, $space, $assignment, $owners, static function () {
                 $token = config('managed_dns.read_token');
                 if (!$token) {
                     return null;
