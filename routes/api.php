@@ -523,7 +523,7 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     // Template routes
     Route::get('/templates', [TemplateController::class, 'index']);
     Route::post('/templates', [TemplateController::class, 'store']);
-    Route::get('/templates/{id}', [TemplateController::class, 'show']);
+    Route::get('/templates/{id}', [TemplateController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':template,id');
     Route::put('/templates/{id}', [TemplateController::class, 'update']);
     Route::delete('/templates/{id}', [TemplateController::class, 'destroy']);
     Route::post('/templates/{id}/duplicate', [TemplateController::class, 'duplicate']);
@@ -546,18 +546,18 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     });
 
     // Block routes
-    Route::get('/templates/{templateId}/blocks', [BlockController::class, 'index']);
+    Route::get('/templates/{templateId}/blocks', [BlockController::class, 'index'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':template,templateId');
     Route::post('/templates/{templateId}/blocks', [BlockController::class, 'store']);
-    Route::get('/blocks/{id}', [BlockController::class, 'show']);
+    Route::get('/blocks/{id}', [BlockController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':block,id');
     Route::put('/blocks/{id}', [BlockController::class, 'update']);
     Route::delete('/blocks/{id}', [BlockController::class, 'destroy']);
     Route::post('/templates/{templateId}/blocks/reorder', [BlockController::class, 'reorder']);
     Route::post('/templates/{templateId}/blocks/batch', [BlockController::class, 'batchStore']);
 
     // Activity routes
-    Route::get('/blocks/{blockId}/activities', [ActivityController::class, 'index']);
+    Route::get('/blocks/{blockId}/activities', [ActivityController::class, 'index'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':block,blockId');
     Route::post('/blocks/{blockId}/activities', [ActivityController::class, 'store']);
-    Route::get('/blocks/activities/{id}', [ActivityController::class, 'show']);
+    Route::get('/blocks/activities/{id}', [ActivityController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,id');
     Route::put('/blocks/activities/{id}', [ActivityController::class, 'update']);
     Route::delete('/blocks/activities/{id}', [ActivityController::class, 'destroy']);
     Route::delete('/blocks/{blockId}/activities/batch', [ActivityController::class, 'batchDestroy']);
@@ -565,19 +565,19 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     Route::post('/blocks/{id}/duplicate', [BlockController::class, 'duplicate']);
     Route::post('/blocks/{blockId}/import-activities', [BlockController::class, 'importActivities']);
     Route::post('/blocks/{blockId}/activities/reorder', [ActivityController::class, 'reorder']);
-    Route::get('/blocks/activities/{id}/has-content', [ActivityController::class, 'hasContent']);
+    Route::get('/blocks/activities/{id}/has-content', [ActivityController::class, 'hasContent'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,id');
     Route::patch('/blocks/activities/{id}/change-type', [ActivityController::class, 'changeType']);
 
     // Content Type routes
     // Text Content routes
     Route::post('/activities/{activityId}/text', [TextContentController::class, 'store']);
-    Route::get('/activities/{activityId}/text', [TextContentController::class, 'show']);
+    Route::get('/activities/{activityId}/text', [TextContentController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     Route::put('/activities/{activityId}/text', [TextContentController::class, 'update']);
     Route::delete('/activities/{activityId}/text', [TextContentController::class, 'destroy']);
 
     // Video Content routes
     Route::post('/activities/{activityId}/video', [VideoContentController::class, 'store']);
-    Route::get('/activities/{activityId}/video', [VideoContentController::class, 'show']);
+    Route::get('/activities/{activityId}/video', [VideoContentController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     Route::put('/activities/{activityId}/video', [VideoContentController::class, 'update']);
     Route::put('/activities/{activityId}/video/order', ReorderVideoCatalogueController::class)
         ->whereNumber('activityId');
@@ -586,23 +586,23 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
 
     // Quiz Content routes
     Route::post('/activities/{activityId}/quiz', [QuizContentController::class, 'store']);
-    Route::get('/activities/{activityId}/quiz', [QuizContentController::class, 'show']);
+    Route::get('/activities/{activityId}/quiz', [QuizContentController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     Route::put('/activities/{activityId}/quiz', [QuizContentController::class, 'update']);
     Route::delete('/activities/{activityId}/quiz', [QuizContentController::class, 'destroy']);
 
     // Question routes for individual question management
-    Route::get('/activities/{activityId}/questions', [QuestionController::class, 'index']);
+    Route::get('/activities/{activityId}/questions', [QuestionController::class, 'index'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     Route::post('/activities/{activityId}/questions', [QuestionController::class, 'store']);
     Route::put('/activities/{activityId}/questions/{questionId}', [QuestionController::class, 'update']);
     Route::delete('/activities/{activityId}/questions/{questionId}', [QuestionController::class, 'destroy']);
 
     // Template activity question routes for browsing and importing questions
-    Route::get('/templates/{templateId}/questions', [TemplateActivityQuestionController::class, 'getTemplateQuestions']);
+    Route::get('/templates/{templateId}/questions', [TemplateActivityQuestionController::class, 'getTemplateQuestions'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':template,templateId');
     Route::post('/activities/{activityId}/import-questions', [TemplateActivityQuestionController::class, 'importQuestions']);
 
     // Lesson Content routes
     Route::post('/activities/{activityId}/lesson', [LessonContentController::class, 'store']);
-    Route::get('/activities/{activityId}/lesson', [LessonContentController::class, 'show']);
+    Route::get('/activities/{activityId}/lesson', [LessonContentController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     Route::put('/activities/{activityId}/lesson', [LessonContentController::class, 'update']);
     Route::delete('/activities/{activityId}/lesson', [LessonContentController::class, 'destroy']);
 
@@ -623,22 +623,22 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
 
     // Assignment Content routes
     Route::post('/activities/{activityId}/assignment', [AssignmentContentController::class, 'store']);
-    Route::get('/activities/{activityId}/assignment', [AssignmentContentController::class, 'show']);
+    Route::get('/activities/{activityId}/assignment', [AssignmentContentController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     Route::put('/activities/{activityId}/assignment', [AssignmentContentController::class, 'update']);
     Route::delete('/activities/{activityId}/assignment', [AssignmentContentController::class, 'destroy']);
 
     // Assignment Submission routes
-    Route::get('/activities/{activityId}/submissions', [AssignmentSubmissionController::class, 'index']);
-    Route::post('/activities/{activityId}/submissions', [AssignmentSubmissionController::class, 'store']);
+    Route::get('/activities/{activityId}/submissions', [AssignmentSubmissionController::class, 'index'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
+    Route::post('/activities/{activityId}/submissions', [AssignmentSubmissionController::class, 'store'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     // Files go into the private document store first; the submission then
     // references them by uuid. No Cloudinary URL ever reaches the browser.
-    Route::post('/activities/{activityId}/submission-files', [AssignmentSubmissionController::class, 'uploadFile']);
-    Route::get('/activities/{activityId}/submissions/{submissionId}', [AssignmentSubmissionController::class, 'show']);
+    Route::post('/activities/{activityId}/submission-files', [AssignmentSubmissionController::class, 'uploadFile'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
+    Route::get('/activities/{activityId}/submissions/{submissionId}', [AssignmentSubmissionController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     Route::put('/activities/{activityId}/submissions/{submissionId}/grade', [AssignmentSubmissionController::class, 'grade']);
 
     // Documentation Content routes
     Route::post('/activities/{activityId}/documentation', [DocumentationContentController::class, 'store']);
-    Route::get('/activities/{activityId}/documentation', [DocumentationContentController::class, 'show']);
+    Route::get('/activities/{activityId}/documentation', [DocumentationContentController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     // Documents: upload into our storage, then read only through the protected
     // endpoint. No public URL ever reaches the browser.
     Route::post('/documents', [DocumentUploadController::class, 'store']);
@@ -660,31 +660,31 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
 
     // Certificate Generation routes
     Route::post('/activities/{activityId}/certificate-content/{id}/generate', [CertificateController::class, 'generate']);
-    Route::get('/activities/{activityId}/certificate/issued', [CertificateController::class, 'getIssuedCertificateForActivity']);
+    Route::get('/activities/{activityId}/certificate/issued', [CertificateController::class, 'getIssuedCertificateForActivity'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     Route::put('/activities/{activityId}/documentation', [DocumentationContentController::class, 'update']);
     Route::delete('/activities/{activityId}/documentation', [DocumentationContentController::class, 'destroy']);
 
     // Event Content routes
     Route::post('/activities/{activityId}/event', [EventContentController::class, 'store']);
-    Route::get('/activities/{activityId}/event', [EventContentController::class, 'show']);
+    Route::get('/activities/{activityId}/event', [EventContentController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     Route::put('/activities/{activityId}/event', [EventContentController::class, 'update']);
     Route::delete('/activities/{activityId}/event', [EventContentController::class, 'destroy']);
 
     // Video Hand-in Content routes
     Route::post('/activities/{activityId}/video-hand-in', [VideoHandInContentController::class, 'store']);
-    Route::get('/activities/{activityId}/video-hand-in', [VideoHandInContentController::class, 'show']);
+    Route::get('/activities/{activityId}/video-hand-in', [VideoHandInContentController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     Route::put('/activities/{activityId}/video-hand-in', [VideoHandInContentController::class, 'update']);
     Route::delete('/activities/{activityId}/video-hand-in', [VideoHandInContentController::class, 'destroy']);
 
     // Certificate Content routes
     Route::post('/activities/{activityId}/certificate', [CertificateContentController::class, 'store']);
-    Route::get('/activities/{activityId}/certificate', [CertificateContentController::class, 'show']);
+    Route::get('/activities/{activityId}/certificate', [CertificateContentController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     Route::put('/activities/{activityId}/certificate', [CertificateContentController::class, 'update']);
     Route::delete('/activities/{activityId}/certificate', [CertificateContentController::class, 'destroy']);
 
     // Feedback Content routes
     Route::post('/activities/{activityId}/feedback', [FeedbackContentController::class, 'store']);
-    Route::get('/activities/{activityId}/feedback', [FeedbackContentController::class, 'show']);
+    Route::get('/activities/{activityId}/feedback', [FeedbackContentController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':activity,activityId');
     Route::put('/activities/{activityId}/feedback', [FeedbackContentController::class, 'update']);
     Route::delete('/activities/{activityId}/feedback', [FeedbackContentController::class, 'destroy']);
 
@@ -702,7 +702,7 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     // Course routes
     Route::get('/courses', [CourseController::class, 'index']);
     Route::post('/courses', [CourseController::class, 'store']);
-    Route::get('/courses/{id}', [CourseController::class, 'show']);
+    Route::get('/courses/{id}', [CourseController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':course,id');
     Route::put('/courses/{id}', [CourseController::class, 'update']);
     Route::delete('/courses/{id}', [CourseController::class, 'destroy']);
     Route::post('/courses/{id}/publish', [CourseController::class, 'publish'])->middleware('licence.limit:published_courses');
@@ -710,16 +710,16 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     Route::post('/courses/{id}/duplicate', [CourseController::class, 'duplicate']);
 
     // Course Section routes
-    Route::get('/courses/{courseId}/sections', [CourseSectionController::class, 'index']);
+    Route::get('/courses/{courseId}/sections', [CourseSectionController::class, 'index'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':course,courseId');
     Route::post('/courses/{courseId}/sections', [CourseSectionController::class, 'store']);
-    Route::get('/sections/{id}', [CourseSectionController::class, 'show']);
+    Route::get('/sections/{id}', [CourseSectionController::class, 'show'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':section,id');
     Route::put('/sections/{id}', [CourseSectionController::class, 'update']);
     Route::delete('/sections/{id}', [CourseSectionController::class, 'destroy']);
     Route::post('/courses/{courseId}/sections/reorder', [CourseSectionController::class, 'reorder']);
 
     // Enrollment routes
     Route::get('/enrollments', [EnrollmentController::class, 'index'])->middleware('academy.staff');
-    Route::post('/enrollments', [EnrollmentController::class, 'store'])->middleware('licence.limit:active_learners');
+    Route::post('/enrollments', [EnrollmentController::class, 'store'])->middleware('licence.limit:active_learners')->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':course,input_course');
     Route::get('/enrollments/{id}', [EnrollmentController::class, 'show']);
     Route::put('/enrollments/{id}', [EnrollmentController::class, 'update']);
     Route::delete('/enrollments/{id}', [EnrollmentController::class, 'destroy']);
@@ -737,9 +737,9 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     Route::delete('/learners/{userId}/devices/{deviceId}', [LearnerDeviceController::class, 'destroy']);
 
     // Activity Completion routes
-    Route::get('/enrollments/{enrollmentId}/activity-completions', [ActivityCompletionController::class, 'index']);
-    Route::put('/enrollments/{enrollmentId}/activity-completions/{activityId}', [ActivityCompletionController::class, 'update']);
-    Route::get('/enrollments/{enrollmentId}/progress', [ActivityCompletionController::class, 'progress']);
+    Route::get('/enrollments/{enrollmentId}/activity-completions', [ActivityCompletionController::class, 'index'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':enrollment,enrollmentId');
+    Route::put('/enrollments/{enrollmentId}/activity-completions/{activityId}', [ActivityCompletionController::class, 'update'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':enrollment,enrollmentId');
+    Route::get('/enrollments/{enrollmentId}/progress', [ActivityCompletionController::class, 'progress'])->middleware(\App\Http\Middleware\GuardSubscriptionContent::class.':enrollment,enrollmentId');
     Route::post('/enrollments/{enrollmentId}/activity-completions/{activityId}/reset', [ActivityCompletionController::class, 'reset']);
     Route::post('/enrollments/{enrollmentId}/activity-completions/reset-all', [ActivityCompletionController::class, 'resetAll']);
 

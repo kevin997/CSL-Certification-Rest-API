@@ -235,6 +235,12 @@ class ProcessOrderItems implements ShouldQueue
                     throw new \RuntimeException('Subscription plan has no eligible courses');
                 }
                 foreach ($courseIds as $courseId) {
+                    $identity = ['environment_id' => $order->environment_id, 'user_id' => $order->user_id, 'course_id' => $courseId];
+                    if (! DB::table('enrollments')->where($identity)->exists()) {
+                        DB::table('enrollments')->insert($identity + ['subscription_only' => true, 'status' => Enrollment::STATUS_ENROLLED,
+                            'enrolled_at' => $now, 'progress_percentage' => 0, 'created_at' => $now, 'updated_at' => $now]);
+                    }
+
                     DB::table('paid_course_periods')->insert(['environment_id' => $order->environment_id,
                         'user_id' => $order->user_id, 'course_id' => $courseId, 'transaction_id' => $receipt->id,
                         'product_subscription_id' => $subscription->id, 'order_item_id' => $item->id,
@@ -288,8 +294,8 @@ class ProcessOrderItems implements ShouldQueue
                     ->where('id', $enrollment->id)
                     ->whereNull('deleted_at')
                     ->whereIn('status', [Enrollment::STATUS_ENROLLED, Enrollment::STATUS_IN_PROGRESS, Enrollment::STATUS_COMPLETED])
-                    ->where('is_provisional', true)
-                    ->update(['is_provisional' => false, 'updated_at' => now()]);
+                    ->where(fn ($q) => $q->where('is_provisional', true)->orWhere('subscription_only', true))
+                    ->update(['is_provisional' => false, 'subscription_only' => false, 'updated_at' => now()]);
             }
         }
     }

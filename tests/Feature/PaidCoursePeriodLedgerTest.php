@@ -20,6 +20,7 @@ final class PaidCoursePeriodLedgerTest extends TestCase
         $this->assertSame(0, Artisan::call('migrate:fresh', ['--force' => true]));
         $e = Environment::factory()->create();
         $u = User::factory()->create();
+        DB::table("environment_user")->insert(["environment_id"=>$e->id,"user_id"=>$u->id,"role"=>"learner"]);
         session(['current_environment_id' => $e->id]);
         $t = DB::table('templates')->insertGetId(['environment_id'=>$e->id,'created_by'=>$u->id,'title'=>'Fixture template']);
         $c = DB::table('courses')->insertGetId(['environment_id'=>$e->id,'template_id'=>$t,'title'=>'Fixture course','created_by'=>$u->id]);
@@ -51,7 +52,10 @@ final class PaidCoursePeriodLedgerTest extends TestCase
         $handler->handle(new OrderCompleted($o));
         $handler->handle(new OrderCompleted($o->fresh()));
         $this->assertDatabaseCount('paid_course_periods', 1);
-        $this->assertDatabaseCount('enrollments', 0);
+        $this->assertDatabaseHas('enrollments', ['user_id'=>$u->id, 'course_id'=>$c, 'subscription_only'=>true]);
+        $policy = new \App\Services\Learner\SubscriptionContentGuard;
+        $this->assertTrue($policy->protected($e->id, $t, $c));
+        $this->assertTrue($policy->allows($u, $e->id, $t, $c));
         $access = new \App\Services\Learner\PaidCoursePeriods;
         $this->assertTrue($access->allowsTemplate($e->id, $u->id, $t));
         $this->assertFalse($access->allowsTemplate($e->id+1, $u->id, $t));
@@ -61,6 +65,9 @@ final class PaidCoursePeriodLedgerTest extends TestCase
         $this->assertTrue($access->allowsTemplate($e->id, $u->id, $t));
         $this->travel(1)->years();
         $this->assertFalse($access->allowsTemplate($e->id, $u->id, $t));
+        $this->assertFalse($policy->allows($u, $e->id, $t, $c));
+        DB::table('enrollments')->where('course_id', $c)->update(['subscription_only'=>false]);
+        $this->assertTrue($policy->allows($u, $e->id, $t, $c));
         $this->travelBack();
         DB::table('transactions')->where('id', $receipt)->update(['refunded_at'=>now()]);
         $this->assertFalse($access->allowsTemplate($e->id, $u->id, $t));

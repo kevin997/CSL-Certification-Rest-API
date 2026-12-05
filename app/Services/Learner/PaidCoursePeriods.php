@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\DB;
 /** Read through the backing receipt so a voided order/refund never remains a grant. */
 final class PaidCoursePeriods
 {
-    public function allowsTemplate(int $space, int $user, int $template): bool
+    public function allowsTemplate(int $space, int $user, int $template, ?int $course = null): bool
     {
         $now = now();
         return DB::table('paid_course_periods as pp')
@@ -18,6 +18,7 @@ final class PaidCoursePeriods
             ->join('transactions as t', 't.id', '=', 'pp.transaction_id')
             ->where('pp.environment_id', $space)->where('pp.user_id', $user)
             ->where('s.environment_id', $space)->where('s.user_id', $user)
+            ->when($course !== null, fn ($q) => $q->where('c.id', $course))
             ->where('c.environment_id', $space)->where('c.template_id', $template)
             ->where('o.environment_id', $space)->where('o.user_id', $user)
             ->where('t.environment_id', $space)->whereColumn('t.order_id', 'o.id')

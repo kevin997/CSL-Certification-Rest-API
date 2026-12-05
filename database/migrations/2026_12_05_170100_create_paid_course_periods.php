@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Schema;
 return new class extends Migration {
     public function up(): void
     {
+        Schema::table('enrollments', fn (Blueprint $t) => $t->boolean('subscription_only')->default(false));
         Schema::create('paid_course_periods', function (Blueprint $table) {
             $table->id();
             $table->foreignId('environment_id')->constrained();
@@ -25,5 +26,6 @@ return new class extends Migration {
     public function down(): void
     {
         Schema::dropIfExists('paid_course_periods');
+        Schema::table('enrollments', fn (Blueprint $t) => $t->dropColumn('subscription_only'));
     }
 };

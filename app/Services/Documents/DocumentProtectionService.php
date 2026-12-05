@@ -257,7 +257,7 @@ class DocumentProtectionService
                 Enrollment::STATUS_IN_PROGRESS,
                 Enrollment::STATUS_COMPLETED,
             ])
-            ->where('is_provisional', false)
+            ->where('is_provisional', false)->where('subscription_only', false)
             ->whereHas('course', fn ($query) => $query->where('template_id', $template->id))
             ->exists() || app(\App\Services\Learner\PaidCoursePeriods::class)->allowsTemplate(
                 (int) $template->environment_id, (int) $user->id, (int) $template->id
