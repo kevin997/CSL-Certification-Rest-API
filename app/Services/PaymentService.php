@@ -18,6 +18,7 @@ use App\Services\PaymentGateways\PaymentGatewayInterface;
 use App\Services\Payments\PaymentGatewayResolver;
 use App\Services\Payments\RefundService;
 use App\Services\Payments\WebhookProcessor;
+use App\Services\Subscriptions\SubscriptionChargeTerms;
 use App\Services\Tax\TaxZoneService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -147,6 +148,18 @@ class PaymentService
                     return ['success' => false, 'code' => 'payment_status_unverified',
                         'message' => 'Reconcile the existing subscription payment before retrying.'];
                 }
+                $resolver = app(PaymentGatewayResolver::class);
+                $recordedSettings = $resolver->forTransaction($existingTransaction);
+                $localSettings = $resolver->forCode($paymentMethod, (int) $environmentId);
+                if (! $localSettings || $recordedSettings?->id !== $localSettings->id || $existingTransaction->payment_method !== $paymentMethod) {
+                    $result = $this->processGatewayPayment($order, $paymentMethod, $paymentData);
+                    if (($result['already_paid'] ?? false) === true) {
+                        $result['type'] = 'completed';
+                    }
+
+                    return $result;
+                }
+
                 Log::info('Found existing transaction for order', [
                     'order_id' => $order->id,
                     'transaction_id' => $existingTransaction->transaction_id,
@@ -229,7 +242,7 @@ class PaymentService
                 $order
             );
 
-            if ($tierTerms !== null && ! \App\Services\Subscriptions\SubscriptionChargeTerms::matches(
+            if ($tierTerms !== null && ! SubscriptionChargeTerms::matches(
                 $tierTerms, $transactionAmounts['total_amount'] ?? null, (string) $transaction->currency,
             )) {
                 return ['success' => false, 'code' => 'tier_quote_mismatch', 'message' => 'The charge does not match the selected subscription plan.'];
@@ -784,6 +797,8 @@ class PaymentService
                 }
 
                 $response = [
+                    'type' => $paymentResponse['type'] ?? null,
+                    'value' => $paymentResponse['value'] ?? null,
                     'success' => true,
                     'message' => $paymentResponse['message'] ?? 'Payment processed successfully',
                     'transaction_id' => $transaction->transaction_id,
@@ -963,7 +978,7 @@ class PaymentService
             $verificationResponse = $gateway->verifyPayment($transaction->gateway_transaction_id);
 
             if ($transaction->payment_method === 'stripe' && ($verificationResponse['verified'] ?? false) !== true) {
-                return ['success'=>false, 'code'=>'payment_status_unverified','message'=>'Stripe payment is not yet verified.'];
+                return ['success' => false, 'code' => 'payment_status_unverified', 'message' => 'Stripe payment is not yet verified.'];
             }
 
             // Update the transaction status based on verification

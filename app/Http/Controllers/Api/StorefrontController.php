@@ -28,15 +28,16 @@ use App\Services\PaymentGateways\PaymentGatewayFactory;
 use App\Services\PaymentGateways\TaraMoneyGateway;
 use App\Services\Payments\PaymentGatewayResolver;
 use App\Services\PaymentService;
+use App\Services\Subscriptions\PlanCheckoutGate;
 use App\Services\Tax\TaxZoneService;
 use App\Services\TelegramService;
 use App\Support\Sales\SalesFormCheckoutToken;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 // Response::HTTP_* is used at four sites below and was never imported: PHP
 // resolved App\Http\Controllers\Api\Response, so the 422 branch threw an Error
 // -- not an Exception, so the catch below missed it -- and the graceful refusal
 // surfaced as a 500.
+use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -1638,7 +1639,7 @@ class StorefrontController extends Controller
             return response()->json(['errors' => $validator->errors()], 422);
         }
 
-        if ($blocked = \App\Services\Subscriptions\PlanCheckoutGate::previewOnly($request, (int) $environment->id, collect($request->input('products'))->pluck('id')->all())) {
+        if ($blocked = PlanCheckoutGate::previewOnly($request, (int) $environment->id, collect($request->input('products'))->pluck('id')->all())) {
             return $blocked;
         }
 
@@ -1882,6 +1883,13 @@ class StorefrontController extends Controller
             }
 
             switch ($paymentResult['type'] ?? null) {
+                case 'completed':
+                    $responseData['payment_type'] = 'standard';
+                    $responseData['status'] = 'completed';
+                    $responseData['already_paid'] = true;
+                    $responseData['transaction_id'] = $transaction?->transaction_id;
+                    break;
+
                 case 'client_secret':
                     $responseData['payment_type'] = 'stripe';
                     $responseData['client_secret'] = $paymentResult['value'];

@@ -24,6 +24,7 @@ services:
     restart: unless-stopped
     environment:
       CONTAINER_ROLE: app
+      TARA_PAYOUTS_EXECUTION_ENABLED: ${TARA_PAYOUTS_EXECUTION_ENABLED:-false}
       # Keep licence gates active on redeploy; explicit environment values can override.
       LICENSING_ENFORCEMENT_ENABLED: ${LICENSING_ENFORCEMENT_ENABLED:-true}
       WAHA_BASE_URL: ${WAHA_BASE_URL:-}
