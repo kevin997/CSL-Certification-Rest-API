@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Support\Tenancy\VercelDomainAttachment;
+use App\Support\Tenancy\DomainOwnershipDns;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
@@ -40,7 +41,9 @@ class VercelDomainAttachmentWorkerTest extends TestCase
             ['type' => 'TXT', 'domain' => '_vercel.school.com', 'value' => 'vc-domain-verify=proof'],
             ['type' => 'TXT', 'domain' => '_vercel.other.com', 'value' => 'skip']]]))
             ->push(['misconfigured' => true, 'recommendedCNAME' => [['rank' => 1, 'value' => 'school.vercel-dns-002.com.']]]);
-        [$status, $records] = (new VercelDomainAttachment)->reconcile($this->host);
+        $dns = \Mockery::mock(DomainOwnershipDns::class);
+        $dns->shouldReceive('hasTxt')->once()->with('_vercel.school.com', 'vc-domain-verify=proof')->andReturnFalse();
+        [$status, $records] = (new VercelDomainAttachment($dns))->reconcile($this->host);
         $this->assertSame('awaiting_verification', $status);
         $this->assertSame([
             ['type' => 'TXT', 'name' => '_vercel.school.com', 'value' => 'vc-domain-verify=proof'],
@@ -113,5 +116,25 @@ class VercelDomainAttachmentWorkerTest extends TestCase
         $this->assertSame('attached', $db::table('domain_attachment_requests')->first()->status);
         Http::assertSentCount(4);
         $this->assertCount(1, Http::recorded(fn (Request $r) => $r->method() === 'POST'));
+    }
+    public function test_exact_txt_proof_triggers_scoped_verification_and_independent_lookup(): void
+    {
+        $dns = \Mockery::mock(DomainOwnershipDns::class);
+        $dns->shouldReceive('hasTxt')->once()->with('_vercel.school.com', 'vc-domain-verify=proof')->andReturnTrue();
+        Http::fakeSequence()->push($this->domain(['verified' => false, 'verification' => [
+            ['type' => 'TXT', 'domain' => '_vercel.school.com', 'value' => 'vc-domain-verify=proof'],
+        ]]))->push(['verified' => true])->push($this->domain())->push(['misconfigured' => false]);
+        $this->assertSame(['attached', []], (new VercelDomainAttachment($dns))->reconcile($this->host));
+        Http::assertSentCount(4);
+        Http::assertSent(fn (Request $r) => $r->method() === 'POST'
+            && $r->url() === "https://api.vercel.com/v9/projects/{$this->project}/domains/{$this->host}/verify?slug=kursa-team");
+    }
+
+    public function test_conflicting_first_choice_cnames_are_not_displayed(): void
+    {
+        Http::fakeSequence()->push($this->domain())->push(['misconfigured' => false, 'recommendedCNAME' => [
+            ['rank' => 1, 'value' => 'one.vercel-dns.com.'], ['rank' => 1, 'value' => 'two.vercel-dns.com.'],
+        ]]);
+        $this->assertSame(['awaiting_dns', []], (new VercelDomainAttachment)->reconcile($this->host));
     }
 }
