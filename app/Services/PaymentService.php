@@ -279,7 +279,7 @@ class PaymentService
             // Initialize the payment gateway with environment-specific settings
             if ($pinnedGatewayId !== null) {
                 $settings = app(PaymentGatewayResolver::class)->forId($pinnedGatewayId, (int) $order->environment_id);
-                $adapter = $settings?->status && $settings->code === $paymentMethod
+                $adapter = \App\Services\Subscriptions\ManualPlanGateway::accepts($settings, (int) $order->environment_id) && $settings->code === $paymentMethod
                     && (int) $settings->environment_id === (int) $order->environment_id
                     ? $this->gatewayFactory->create($paymentMethod, $settings) : null;
                 $gateway = ['success' => $adapter !== null, 'gateway' => $adapter, 'settings' => $settings];

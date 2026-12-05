@@ -25,6 +25,7 @@ final class CourseProductPlansTest extends TestCase
 {
     public function test_only_active_plans_are_public_and_unavailable_to_legacy_checkout(): void
     {
+        config(['subscription-checkout.signed_in_tiers'=>false]);
         $this->assertSame(':memory:', config('database.connections.sqlite.database'));
         $this->assertSame(0, Artisan::call('migrate:fresh', ['--force' => true]));
         $space = Environment::factory()->create(['domain_verified_at' => now()]);
@@ -47,6 +48,7 @@ final class CourseProductPlansTest extends TestCase
         $this->assertSame('10.50', $created['price']);
         $this->assertSame(['Coaching'], $created['features']);
         $this->assertFalse($created['active']);
+        $this->assertFalse($controller->catalog($r, $space->id, $p)->getData(true)['data']['requires_plan']);
         $this->assertFalse($guard->protected($space->id, $template, $course));
         $this->assertSame([], $controller->catalog($r, $space->id, $p)->getData(true)['data']['plans']);
         $this->assertSame($created['id'], $controller->index($r, $p)->getData(true)['data']['plans'][0]['id']);
@@ -56,7 +58,20 @@ final class CourseProductPlansTest extends TestCase
         $r->request->remove('subscription_plan_id');
         // Simulate a future live activation only inside this disposable fixture.
         config(['subscription-checkout.signed_in_tiers' => true]);
+        try {
+            $controller->save($r, $p, $created['id']);
+            $this->fail('Missing gateway and unsupported course cannot publish.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $this->assertSame(422, $e->getStatusCode());
+        }
+        $block = DB::table('blocks')->insertGetId(['template_id'=>$template,'title'=>'Fixture block','created_by'=>$user->id]);
+        $activity = DB::table('activities')->insertGetId(['title'=>'Fixture','type'=>'text','created_by'=>$user->id,'block_id'=>$block]);
+        DB::table('text_contents')->insert(['activity_id'=>$activity,'title'=>'Fixture','format'=>'plain','content'=>'Lesson','created_by'=>$user->id]);
+        \App\Models\PaymentGatewaySetting::withoutGlobalScopes()->forceCreate(['environment_id'=>$space->id,
+            'gateway_name'=>'Stripe','code'=>'stripe','status'=>true,'mode'=>'live','settings'=>[
+                'api_key'=>'sk_live_fixture','publishable_key'=>'pk_live_fixture','webhook_secret'=>'whsec_fixture']]);
         $controller->save($r, $p, $created['id']);
+        $this->assertTrue($controller->catalog($r, $space->id, $p)->getData(true)['data']['checkout_enabled']);
         config(['subscription-checkout.signed_in_tiers' => false]);
         $this->assertSame(409, PlanCheckoutGate::previewOnly($r, $space->id, [$p])->getStatusCode());
         $catalog = $controller->catalog($r, $space->id, $p)->getData(true)['data'];
@@ -117,6 +132,7 @@ final class CourseProductPlansTest extends TestCase
         $r->merge(['active' => false]);
         $controller->save($r, $p, $created['id']);
         $this->assertSame([], $controller->catalog($r, $space->id, $p)->getData(true)['data']['plans']);
+        $this->assertTrue($controller->catalog($r, $space->id, $p)->getData(true)['data']['requires_plan']);
         $this->assertTrue($guard->protected($space->id, $template, $course));
         $this->assertSame(409, PlanCheckoutGate::previewOnly($r, $space->id, [$p])->getStatusCode());
         $this->expectException(NotFoundHttpException::class);

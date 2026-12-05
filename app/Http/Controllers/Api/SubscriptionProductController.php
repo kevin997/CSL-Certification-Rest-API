@@ -262,7 +262,7 @@ class SubscriptionProductController extends Controller
         }
 
         $gateways = app(PaymentGatewayResolver::class)->listFor($space)
-            ->filter(fn ($gateway) => $gateway->code === 'stripe' && (int) $gateway->environment_id === $space)
+            ->filter(fn ($gateway) => \App\Services\Subscriptions\ManualPlanGateway::accepts($gateway, $space))
             ->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
         if (! $gateways || ! app(\App\Services\Learner\SubscriptionContentEligibility::class)
             ->supportsPlainTextCourseProduct($space, (int) $subscription->product_id)) {
@@ -451,6 +451,8 @@ class SubscriptionProductController extends Controller
             }
 
             if ($terms !== null) {
+                abort_unless(\App\Services\Subscriptions\ManualPlanGateway::accepts($gatewaySettings, (int) $environmentId), 422,
+                    'Choose a live Stripe account owned by this training space.');
                 // The provider can accept a payment even if its response is lost.
                 // Keep the order and form intent committed before contacting it.
                 DB::commit();
@@ -461,7 +463,8 @@ class SubscriptionProductController extends Controller
                 $order->id,
                 $gatewaySettings->code,
                 [],
-                $environment->name
+                $environment->name,
+                $terms === null ? null : (int) $gatewaySettings->id
             );
 
             if ($terms !== null && ! ($paymentResult['success'] ?? false)) {
@@ -572,8 +575,7 @@ class SubscriptionProductController extends Controller
 
             $gatewayId = (int) $request->input('payment_method');
             $gateway = app(PaymentGatewayResolver::class)->forId($gatewayId, (int) $environment->id);
-            abort_unless($gateway?->status && $gateway->code === 'stripe'
-                && (int) $gateway->environment_id === (int) $environment->id, 422, 'Choose a Stripe account owned by this training space.');
+            abort_unless(\App\Services\Subscriptions\ManualPlanGateway::accepts($gateway, (int) $environment->id), 422, 'Choose a Stripe account owned by this training space.');
             $order = app(\App\Services\Subscriptions\ReserveTierRenewal::class)->reserve(
                 (int) $environment->id, (int) $user->id, $subscriptionId, (int) $input['previous_order_item_id'], $gatewayId,
             );
