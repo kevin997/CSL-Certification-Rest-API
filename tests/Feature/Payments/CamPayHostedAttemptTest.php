@@ -37,8 +37,9 @@ final class CamPayHostedAttemptTest extends TestCase
         $uuid = '776230e1-67a0-41ad-8c83-72f7af56db1f';
         $posts = $gets = 0;
         $ref = null;
+        $status = 'SUCCESSFUL';
         Http::preventStrayRequests();
-        Http::fake(function (Request $r) use (&$posts, &$gets, &$ref, $uuid) {
+        Http::fake(function (Request $r) use (&$posts, &$gets, &$ref, &$status, $uuid) {
             self::assertTrue($r->hasHeader('Authorization', 'Token synthetic-token'));
             if ($r->method() === 'POST') {
                 $posts++;
@@ -56,7 +57,7 @@ final class CamPayHostedAttemptTest extends TestCase
             $gets++;
             self::assertSame("https://www.campay.net/api/transaction/$uuid/", $r->url());
 
-            return Http::response(['reference' => $uuid, 'external_reference' => $ref, 'currency' => 'XAF', 'amount' => $gets === 1 ? 999 : 1000, 'status' => 'SUCCESSFUL']);
+            return Http::response(['reference' => $uuid, 'external_reference' => $ref, 'currency' => 'XAF', 'amount' => $gets === 1 ? 999 : 1000, 'status' => $status]);
         });
         $svc = app(CamPayHostedAttempt::class);
         $start = $svc->startOrder($space->id, $order->id, $gateway->id);
@@ -76,6 +77,13 @@ final class CamPayHostedAttemptTest extends TestCase
             self::assertSame('CamPay receipt does not match the expected collection.', $expected->getMessage());
         }
         self::assertTrue($svc->verified($space->id, $start['transaction']->id));
+        $status = 'PENDING';
+        self::assertSame('pending', $svc->reconcile($space->id, $start['transaction']->id));
+        $status = 'FAILED';
+        self::assertSame('refused', $svc->reconcile($space->id, $start['transaction']->id));
+        self::assertSame($start['redirect_url'], $svc->startOrder($space->id, $order->id, $gateway->id)['redirect_url']);
+        self::assertSame(1, $posts);
+        $status = 'SUCCESSFUL';
         $before = $gets;
         try {
             $svc->reconcile($space->id, $start['transaction']->id, $uuid, 'not-valid');
@@ -90,6 +98,6 @@ final class CamPayHostedAttemptTest extends TestCase
         self::assertFalse($svc->startOrder($space->id, $other->id, $gateway->id)['success']);
         self::assertFalse($svc->startOrder($space->id, $other->id, $gateway->id)['success']);
         self::assertSame(2, $posts);
-        $this->assertDatabaseCount('transactions',2);
+        $this->assertDatabaseCount('transactions', 2);
     }
 }

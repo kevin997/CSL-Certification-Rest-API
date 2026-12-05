@@ -72,17 +72,20 @@ final class CamPayCollectionClient
         $response = $this->request()->post($this->origin.'/api/get_payment_link/', [
             'amount' => (string) $xaf, 'currency' => 'XAF', 'external_reference' => $order,
             'description' => 'KURSA order '.$order, 'redirect_url' => $returnUrl,
-            'failure_redirect_url' => $returnUrl, 'payment_options' => 'MOMO',
+            'failure_redirect_url' => $returnUrl, 'payment_options' => 'MOMO', 'payer_can_pay_more' => 'no',
         ]);
         $id = $response->json('reference');
         $url = $response->json('link');
         $hosts = $this->origin === 'https://demo.campay.net' ? ['demo.campay.net'] : ['campay.net', 'www.campay.net'];
-        if ($response->status() !== 200 || ! $this->uuid($id) || ! is_string($url)
+        if ($response->status() !== 200 || ! $this->uuid($id)) {
+            throw new RuntimeException('CamPay payment link unconfirmed. Reconcile before retrying.');
+        }
+        if (! is_string($url)
             || ! filter_var($url, FILTER_VALIDATE_URL) || preg_match('/[[:cntrl:][:space:]\\\\\\\\]/', $url)
             || parse_url($url, PHP_URL_SCHEME) !== 'https' || ! in_array(parse_url($url, PHP_URL_HOST), $hosts, true)
             || parse_url($url, PHP_URL_USER) !== null || parse_url($url, PHP_URL_PASS) !== null
             || parse_url($url, PHP_URL_PORT) !== null || parse_url($url, PHP_URL_FRAGMENT) !== null) {
-            throw new RuntimeException('CamPay payment link unconfirmed. Reconcile before retrying.');
+            $url = null; // Preserve the authenticated reference for reconciliation, never an unsafe redirect.
         }
 
         return ['reference' => $id, 'link' => $url];
@@ -90,6 +93,11 @@ final class CamPayCollectionClient
 
     /** Relies only on a fresh authenticated receipt, never on the callback contents. */
     public function isPaid(string $id, string $order, int $xaf): bool
+    {
+        return $this->verifiedStatus($id, $order, $xaf) === 'SUCCESSFUL';
+    }
+
+    public function verifiedStatus(string $id, string $order, int $xaf): string
     {
         $this->validate($order, $xaf);
         if (! $this->uuid($id)) {
@@ -100,17 +108,14 @@ final class CamPayCollectionClient
         if (! $result->successful() || ! is_array($receipt)) {
             throw new RuntimeException('CamPay verification unavailable.');
         }
-        if (in_array($receipt['status'] ?? null, ['FAILED', 'PENDING'], true)) {
-            return false;
-        }
         $amount = $receipt['amount'] ?? null;
-        if (($receipt['status'] ?? null) !== 'SUCCESSFUL' || ($receipt['currency'] ?? null) !== 'XAF'
+        if (! in_array($receipt['status'] ?? null, ['SUCCESSFUL', 'FAILED', 'PENDING'], true) || ($receipt['currency'] ?? null) !== 'XAF'
             || ($receipt['reference'] ?? null) !== $id || ($receipt['external_reference'] ?? null) !== $order
             || (! is_int($amount) && ! is_string($amount))
             || ! preg_match('/\A'.preg_quote((string) $xaf, '/').'(?:\.0+)?\z/', (string) $amount)) {
             throw new RuntimeException('CamPay receipt does not match the expected collection.');
         }
 
-        return true;
+        return $receipt['status'];
     }
 }

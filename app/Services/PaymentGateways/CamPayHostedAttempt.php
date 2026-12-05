@@ -141,8 +141,10 @@ final class CamPayHostedAttempt
         if (! in_array($txn->status, ['processing', 'pending'], true) || ! isset($txn->gateway_response['campay_dispatch_claimed'])) {
             return 'unverified';
         }
-        if (! $this->client($gateway)->isPaid($ref, $txn->transaction_id, $amount)) {
-            return 'pending';
+        $providerStatus = $this->client($gateway)->verifiedStatus($ref, $txn->transaction_id, $amount);
+        if ($providerStatus !== 'SUCCESSFUL') {
+            // A failed transaction does not prove the hosted link can no longer collect.
+            return $providerStatus === 'FAILED' ? 'refused' : 'pending';
         }
 
         return DB::transaction(function () use ($space, $transaction, $gateway, $amount, $ref) {
