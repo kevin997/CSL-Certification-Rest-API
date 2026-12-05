@@ -162,16 +162,16 @@ class PayPalGateway implements PaymentGatewayInterface
             ];
             
             // Create order using the Orders controller
-            $response = $this->ordersController->createOrder($orderRequest);
+            $response = $this->ordersController->createOrder(['body' => $orderRequest, 'prefer' => 'return=representation', 'paypalRequestId' => 'kursa-create-'.$transaction->id]);
             
             if ($response->isSuccess()) {
                 $paypalOrder = $response->getResult();
                 
                 // Find the approve link
                 $approveLink = null;
-                foreach ($paypalOrder->links as $link) {
-                    if ($link->rel === 'approve') {
-                        $approveLink = $link->href;
+                foreach (($paypalOrder->getLinks() ?? []) as $link) {
+                    if (in_array($link->getRel(), ['approve', 'payer-action'], true)) {
+                        $approveLink = $link->getHref();
                         break;
                     }
                 }
@@ -184,7 +184,7 @@ class PayPalGateway implements PaymentGatewayInterface
                 }
                 
                 // Update transaction with PayPal order ID
-                $transaction->gateway_transaction_id = $paypalOrder->id;
+                $transaction->gateway_transaction_id = $paypalOrder->getId();
                 $transaction->save();
                 
                 // Return the checkout URL for redirect
@@ -192,7 +192,7 @@ class PayPalGateway implements PaymentGatewayInterface
                     'success' => true,
                     'type' => 'checkout_url',
                     'value' => $approveLink,
-                    'order_id' => $paypalOrder->id
+                    'order_id' => $paypalOrder->getId()
                 ];
             } else {
                 $errorMessage = 'Unknown error';
@@ -247,38 +247,36 @@ class PayPalGateway implements PaymentGatewayInterface
             $orderId = $paymentData['order_id'];
             
             // Capture the payment using the Orders controller
-            $response = $this->ordersController->captureOrder($orderId);
+            if (!is_string($orderId) || $orderId === '' || $orderId !== $transaction->gateway_transaction_id
+                || $this->settings === null
+                || (string) $transaction->payment_gateway_setting_id !== (string) $this->settings->getKey()) {
+                return ['success' => false, 'message' => 'PayPal order does not match this transaction'];
+            }
+
+            $response = $this->ordersController->captureOrder([
+                'id' => $orderId,
+                'prefer' => 'return=representation',
+                'paypalRequestId' => 'kursa-capture-'.$transaction->id,
+            ]);
             
             if ($response->isSuccess()) {
                 $captureResult = $response->getResult();
                 
-                // Extract capture ID from the response
-                $captureId = null;
-                $captureStatus = null;
-                $captureAmount = null;
-                $captureCurrency = null;
-                
-                if (isset($captureResult->purchase_units[0]->payments->captures[0])) {
-                    $capture = $captureResult->purchase_units[0]->payments->captures[0];
-                    $captureId = $capture->id;
-                    $captureStatus = $capture->status;
-                    $captureAmount = $capture->amount->value;
-                    $captureCurrency = $capture->amount->currency_code;
+                $capture = self::completedCapture($captureResult, $orderId, $transaction);
+                if ($capture === null) {
+                    return ['success' => false, 'message' => 'PayPal capture is not confirmed'];
                 }
-                
-                // Update transaction with PayPal capture ID
-                if ($captureId) {
-                    $transaction->gateway_transaction_id = $captureId;
-                    $transaction->save();
-                }
-                
+
+                $transaction->gateway_transaction_id = $capture['id'];
+                $transaction->save();
+
                 return [
                     'success' => true,
                     'message' => 'Payment processed successfully',
-                    'transaction_id' => $captureId ?? $orderId,
-                    'status' => $captureStatus ?? $captureResult->status,
-                    'amount' => $captureAmount ?? $transaction->total_amount,
-                    'currency' => $captureCurrency ?? $transaction->currency,
+                    'transaction_id' => $capture['id'],
+                    'status' => 'COMPLETED',
+                    'amount' => $capture['amount'],
+                    'currency' => $capture['currency'],
                     'payment_method' => 'paypal',
                     'created' => time(),
                     'response' => json_decode(json_encode($captureResult), true)
@@ -327,20 +325,29 @@ class PayPalGateway implements PaymentGatewayInterface
             }
             
             // Get order details using the Orders controller
-            $response = $this->ordersController->getOrder(['order_id' => $transactionId]);
+            if ($this->settings?->getKey() === null) {
+                return ['success' => false, 'verified' => false];
+            }
+
+            $transaction = Transaction::withoutGlobalScopes()
+                ->where('payment_gateway_setting_id', $this->settings->getKey())
+                ->where('gateway_transaction_id', $transactionId)
+                ->sole();
+            $response = $this->ordersController->getOrder(['id' => $transactionId]);
             
             if ($response->isSuccess()) {
                 $orderDetails = $response->getResult();
                 
-                // Check if the order status is COMPLETED or APPROVED
-                $isVerified = in_array($orderDetails->status, ['COMPLETED', 'APPROVED']);
+                $capture = self::completedCapture($orderDetails, $transactionId, $transaction);
                 
                 return [
                     'success' => true,
-                    'message' => 'Payment verified',
+                    'message' => $capture !== null ? 'Payment verified' : 'PayPal capture is not confirmed',
                     'transaction_id' => $transactionId,
-                    'status' => $orderDetails->status,
-                    'verified' => $isVerified,
+                    'status' => $capture !== null ? 'COMPLETED' : 'pending',
+                    'verified' => $capture !== null,
+                    'amount' => $capture['amount'] ?? null,
+                    'currency' => $capture['currency'] ?? null,
                     'details' => json_decode(json_encode($orderDetails), true)
                 ];
             } else {
@@ -370,6 +377,44 @@ class PayPalGateway implements PaymentGatewayInterface
         }
     }
     
+    /** Validate the one-order / one-purchase-unit / one-capture flow KURSA creates. */
+    protected static function completedCapture(object $order, string $orderId, Transaction $transaction): ?array
+    {
+        if ($order->getId() !== $orderId || $order->getStatus() !== 'COMPLETED') {
+            return null;
+        }
+
+        $units = $order->getPurchaseUnits() ?? [];
+        if (count($units) !== 1 || $units[0]->getReferenceId() !== (string) $transaction->id) {
+            return null;
+        }
+
+        $captures = $units[0]->getPayments()?->getCaptures() ?? [];
+        if (count($captures) !== 1) {
+            return null;
+        }
+
+        $capture = $captures[0];
+        $money = $capture->getAmount();
+        $id = $capture->getId();
+        $amount = $money?->getValue();
+        $currency = $money?->getCurrencyCode();
+        if ($capture->getStatus() !== 'COMPLETED' || !is_string($id) || $id === ''
+            || !is_string($amount) || !preg_match('/^[0-9]+(?:\.[0-9]{1,2})?$/D', $amount)
+            || !is_string($currency) || $currency !== strtoupper((string) $transaction->currency)) {
+            return null;
+        }
+
+        // Compare the actual decimal from PayPal, without rounding a mismatch away.
+        [$units, $fraction] = array_pad(explode('.', $amount, 2), 2, '');
+        $normalized = (ltrim($units, '0') ?: '0').'.'.str_pad($fraction, 2, '0');
+        if ($normalized === '0.00' || $normalized !== number_format($transaction->total_amount, 2, '.', '')) {
+            return null;
+        }
+
+        return compact('id', 'amount', 'currency');
+    }
+
     /**
      * Process a refund
      *
