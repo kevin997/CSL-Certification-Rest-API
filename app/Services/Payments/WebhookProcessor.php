@@ -3,6 +3,7 @@
 namespace App\Services\Payments;
 
 use App\Models\InstructorCommission;
+use App\Models\Order;
 use App\Models\PaymentAttempt;
 use App\Models\ProviderEvent;
 use App\Models\Transaction;
@@ -98,10 +99,15 @@ class WebhookProcessor
         }
 
         // ---- Step 4: validate amount / currency / merchant / environment ----
-        $stripeTier = $outcome === 'completed' && $transaction->payment_method === 'stripe'
-            && $transaction->order?->hasSubscriptionTier();
-        $mismatch = $stripeTier
-            ? (StripeTierReceipt::matches($transaction, $payload, $options) ? null : 'Stripe subscription receipt mismatch')
+        $stripeOrder = $outcome === 'completed' && $transaction->payment_method === 'stripe'
+            ? Order::withoutGlobalScopes()->where('environment_id', $transaction->environment_id)
+                ->whereNull('deleted_at')->find($transaction->order_id)
+            : null;
+        $stripeTier = $stripeOrder?->hasSubscriptionTier() === true;
+        $strictStripe = $stripeTier || ($stripeOrder && ! in_array($transaction->purpose, Transaction::LICENCE_PURPOSES, true)
+            && in_array($stripeOrder->type, [Order::TYPE_STOREFRONT, Order::TYPE_SALES_FORM], true));
+        $mismatch = $strictStripe
+            ? (StripeTierReceipt::matches($transaction, $payload, $options, $stripeTier) ? null : 'Stripe payment receipt mismatch')
             : $this->detectMismatch($transaction, $payload, $options);
         if ($mismatch !== null) {
             $event->status = ProviderEvent::STATUS_FAILED;
@@ -119,7 +125,7 @@ class WebhookProcessor
 
         try {
             // ---- Steps 5-8: lock, idempotent/monotonic check, settle -------
-            $result = DB::transaction(function () use ($transaction, $outcome, $gatewayStatus, $payload, $notes, $event, $stripeTier, $options) {
+            $result = DB::transaction(function () use ($transaction, $outcome, $gatewayStatus, $payload, $notes, $event, $stripeTier, $strictStripe, $options) {
                 /** @var Transaction $locked */
                 $locked = Transaction::withoutGlobalScopes()
                     ->whereKey($transaction->id)
@@ -136,7 +142,7 @@ class WebhookProcessor
                 ];
 
                 if ($outcome === 'completed') {
-                    if ($stripeTier && ! StripeTierReceipt::matches($locked, $payload, $options)) {
+                    if ($strictStripe && ! StripeTierReceipt::matches($locked, $payload, $options, $stripeTier)) {
                         return 'skipped';
                     }
                     // Step 6: idempotent — already completed, do not re-fulfil.
@@ -165,7 +171,7 @@ class WebhookProcessor
                     $this->markLatestAttemptPaid($locked, $event->id);
 
                     // Step 8: settle + fulfil (reuses PaymentService internals).
-                    if ($stripeTier && ! $locked->gateway_transaction_id) {
+                    if ($strictStripe && ! $locked->gateway_transaction_id) {
                         $locked->gateway_transaction_id = $payload['id'];
                     }
                     $this->paymentService->applySettlement($locked, $gatewayStatus, $payload);

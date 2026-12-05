@@ -1,0 +1,7 @@
+# Flutterwave XAF collections (not routed)
+
+Isolated v3 Standard client: [hosted checkout](https://developer.flutterwave.com/api/charge/standard), [currency-specific channels](https://developer.flutterwave.com/docs/collections-inflow/payment-methods), [webhooks](https://developer.flutterwave.com/docs/webhooks). Use whole XAF. XAF mobile money documentation does not establish its availability in any merchant account. Confirm merchant verification, settlement setup, enabled XAF/mobile money and actual operators before any activation.
+
+Caller must use a persisted globally unique reference bound to an immutable, tenant-scoped order and provider configuration, a server-controlled tenant return URL, and a tenant-specific credential. The verified API response is the only payment proof. Callback query values are never proof. This client does not automatically repeat checkout creation after a timeout: reconcile the original reference before deciding what to do next.
+
+Before routing, implement durable asynchronous callback reconciliation, confirm which Flutterwave webhook signature contract the configured v3 account actually sends, validate it, and use only the stored provider configuration to re-verify receipts. Fulfill idempotently and transactionally after exact match, never from a browser redirect or webhook payload. Add retry reconciliation for lost callbacks, and test tenant isolation, webhook replays, checkout timeouts, and real sandbox method support. No refund, payout, or automatic subscription renewal support is implied.

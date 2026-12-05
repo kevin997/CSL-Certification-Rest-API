@@ -1154,6 +1154,8 @@ Route::middleware(['auth:sanctum', 'environment.required'])->group(function () {
 });
 
 // Payment Routes
+Route::post('/payments/paystack/sandbox/{transaction}/start', [\App\Http\Controllers\Api\PaystackNigeriaController::class, 'start'])
+    ->whereNumber('transaction')->middleware(['auth:sanctum', 'environment.required', 'throttle:20,1']);
 Route::group(['prefix' => 'payments'], function () {
     Route::match(['get', 'post'], '/transactions/callback/success/{environment_id}', [TransactionController::class, 'callbackSuccess'])->name('api.transactions.callback.success');
     Route::match(['get', 'post'], '/transactions/callback/failure/{environment_id}', [TransactionController::class, 'callbackFailure'])->name('api.transactions.callback.failure');

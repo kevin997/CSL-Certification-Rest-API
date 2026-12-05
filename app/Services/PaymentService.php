@@ -942,7 +942,11 @@ class PaymentService
                     ->forTransaction($transaction);
 
             if (! $gatewaySettings) {
-                // Fall back to legacy verification method
+                if ($transaction->payment_method === 'stripe') {
+                    return ['success' => false, 'code' => 'payment_status_unverified', 'message' => 'The recorded Stripe account is unavailable.'];
+                }
+
+                // Preserve the legacy verification behavior for other methods in this patch.
                 return $this->verifyLegacyPayment($transactionId);
             }
 
@@ -957,6 +961,10 @@ class PaymentService
             }
 
             $verificationResponse = $gateway->verifyPayment($transaction->gateway_transaction_id);
+
+            if ($transaction->payment_method === 'stripe' && ($verificationResponse['verified'] ?? false) !== true) {
+                return ['success'=>false, 'code'=>'payment_status_unverified','message'=>'Stripe payment is not yet verified.'];
+            }
 
             // Update the transaction status based on verification
             if ($verificationResponse['success'] && ($verificationResponse['status'] === 'succeeded' || $verificationResponse['status'] === 'completed' || $verificationResponse['status'] === 'COMPLETED')) {
