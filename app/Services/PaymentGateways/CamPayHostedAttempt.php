@@ -9,6 +9,7 @@ use App\Models\Order;
 use App\Models\PaymentGatewaySetting;
 use App\Models\Transaction;
 use App\Services\Commission\CommissionService;
+use App\Services\Payments\WebhookProcessor;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Crypt;
@@ -119,6 +120,46 @@ final class CamPayHostedAttempt
             return false;
         }
 
-        return $this->client($gateway)->isPaid($txn->gateway_transaction_id,$txn->transaction_id,$amount);
+        return $this->client($gateway)->isPaid($txn->gateway_transaction_id, $txn->transaction_id, $amount);
+    }
+
+    /** Never settle from webhook query fields. They are hints even with a valid source JWT. */
+    public function reconcile(int $space, int $transaction, ?string $callbackRef = null, ?string $signature = null): string
+    {
+        [$txn,,$gateway,$amount] = $this->bound($space, $transaction);
+        if ($signature !== null) {
+            $encrypted = $gateway->getSetting('webhook_secret');
+            abort_unless(is_string($encrypted) && CamPayWebhookSignature::valid($signature, Crypt::decryptString($encrypted), time()), 403);
+        }
+        $ref = $txn->gateway_transaction_id ?: $callbackRef;
+        if (! $ref || ($callbackRef !== null && $ref !== $callbackRef)) {
+            return 'unverified';
+        }
+        if ($txn->status === 'completed') {
+            return 'duplicate';
+        }
+        if (! in_array($txn->status, ['processing', 'pending'], true) || ! isset($txn->gateway_response['campay_dispatch_claimed'])) {
+            return 'unverified';
+        }
+        if (! $this->client($gateway)->isPaid($ref, $txn->transaction_id, $amount)) {
+            return 'pending';
+        }
+
+        return DB::transaction(function () use ($space, $transaction, $gateway, $amount, $ref) {
+            [$row,,$currentGateway,$currentAmount] = $this->bound($space, $transaction, true);
+            if ($row->status === 'completed') {
+                return 'duplicate';
+            }
+            abort_unless(in_array($row->status, ['pending', 'processing'], true) && isset($row->gateway_response['campay_dispatch_claimed'])
+                && (! $row->gateway_transaction_id || $row->gateway_transaction_id === $ref) && $currentAmount === $amount && $currentGateway->id === $gateway->id, 409);
+            if (! $row->gateway_transaction_id) {
+                $row->gateway_transaction_id = $ref;
+                $row->save();
+            }
+
+            return app(WebhookProcessor::class)->settle($row, 'completed', 'SUCCESSFUL', [
+                'reference' => $ref, 'external_reference' => $row->transaction_id, 'amount' => $amount, 'currency' => 'XAF', 'proof' => 'authenticated_provider_lookup',
+            ], null, ['gateway' => 'campay', 'gateway_environment_id' => $space, 'provider_event_id' => 'campay:'.$ref, 'signature_valid' => true, 'event_type' => 'campay.verified']);
+        });
     }
 }

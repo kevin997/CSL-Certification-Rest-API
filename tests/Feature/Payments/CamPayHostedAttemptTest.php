@@ -9,12 +9,14 @@ use App\Models\Transaction;
 use App\Models\User;
 use App\Services\Commission\CommissionService;
 use App\Services\PaymentGateways\CamPayHostedAttempt;
+use App\Services\Payments\WebhookProcessor;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Tests\TestCase;
 
 final class CamPayHostedAttemptTest extends TestCase
@@ -27,7 +29,7 @@ final class CamPayHostedAttemptTest extends TestCase
         config(['app.url' => 'https://api.example.test']);
         $space = Environment::factory()->create(['is_active' => true, 'domain_verified_at' => now()]);
         $buyer = User::factory()->create();
-        $gateway = PaymentGatewaySetting::withoutGlobalScopes()->forceCreate(['environment_id' => $space->id, 'gateway_name' => 'CamPay', 'code' => 'campay', 'mode' => 'live', 'status' => true, 'settings' => ['access_token' => Crypt::encryptString('synthetic-token')]]);
+        $gateway = PaymentGatewaySetting::withoutGlobalScopes()->forceCreate(['environment_id' => $space->id, 'gateway_name' => 'CamPay', 'code' => 'campay', 'mode' => 'live', 'status' => true, 'settings' => ['access_token' => Crypt::encryptString('synthetic-token'), 'webhook_secret' => Crypt::encryptString('callback-secret')]]);
         $createOrder = fn ($n) => Order::withoutGlobalScopes()->forceCreate(['environment_id' => $space->id, 'user_id' => $buyer->id, 'order_number' => 'CP-'.$n, 'status' => 'pending', 'type' => Order::TYPE_STOREFRONT, 'total_amount' => '1000', 'currency' => 'XAF', 'billing_email' => 'buyer@example.test']);
         $order = $createOrder(1);
         $other = $createOrder(2);
@@ -74,9 +76,20 @@ final class CamPayHostedAttemptTest extends TestCase
             self::assertSame('CamPay receipt does not match the expected collection.', $expected->getMessage());
         }
         self::assertTrue($svc->verified($space->id, $start['transaction']->id));
+        $before = $gets;
+        try {
+            $svc->reconcile($space->id, $start['transaction']->id, $uuid, 'not-valid');
+            self::fail('Invalid webhook accepted');
+        } catch (HttpExceptionInterface $e) {
+            self::assertSame(403, $e->getStatusCode());
+        }
+        self::assertSame($before, $gets);
+        $this->mock(WebhookProcessor::class)->shouldReceive('settle')->once()
+            ->withArgs(fn ($txn, $outcome, $status, $payload, $notes, $options) => $outcome === 'completed' && $status === 'SUCCESSFUL' && $payload['reference'] === $uuid && $options['gateway_environment_id'] === $space->id && $options['provider_event_id'] === 'campay:'.$uuid)->andReturn('processed');
+        self::assertSame('processed', $svc->reconcile($space->id, $start['transaction']->id));
         self::assertFalse($svc->startOrder($space->id, $other->id, $gateway->id)['success']);
         self::assertFalse($svc->startOrder($space->id, $other->id, $gateway->id)['success']);
-        self::assertSame(2,$posts);
+        self::assertSame(2, $posts);
         $this->assertDatabaseCount('transactions',2);
     }
 }
