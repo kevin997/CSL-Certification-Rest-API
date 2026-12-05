@@ -150,9 +150,7 @@ class StripeGateway implements PaymentGatewayInterface
             }
             
             $isTier = $transaction->order?->hasSubscriptionTier() === true;
-            $gatewayAmount = $isTier
-                ? \App\Services\Subscriptions\StripeTierAmount::fromMajorUnits((string) $transaction->total_amount, (string) $transaction->currency)
-                : (int) round($transaction->total_amount * 100);
+            $gatewayAmount = StripeTierAmount::fromMajorUnits((string) $transaction->total_amount, (string) $transaction->currency);
             
             // Prepare payment intent parameters
             $paymentIntentParams = [

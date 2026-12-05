@@ -15,7 +15,7 @@ final class StripeTierPaymentRequestTest extends TestCase
     #[TestWith(['XAF', '1000.00', true, 1000])]
     #[TestWith(['USD', '12.34', true, 1234])]
     #[TestWith(['XAF', '1000.50', true, null])]
-    #[TestWith(['XAF', '1000.00', false, 100000])]
+    #[TestWith(['XAF', '1000.00', false, 1000])]
     public function test_outgoing_amount_and_idempotency(string $currency, string $total, bool $isTier, ?int $expected): void
     {
         $order = Mockery::mock(Order::class);
