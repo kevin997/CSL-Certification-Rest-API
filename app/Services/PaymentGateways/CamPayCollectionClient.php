@@ -57,7 +57,35 @@ final class CamPayCollectionClient
         if (! $response->successful() || ! $this->uuid($id)) {
             throw new RuntimeException('CamPay initiation unconfirmed. Reconcile before retrying.');
         }
+
         return $id;
+    }
+
+    /** Caller supplies a server-generated return URL, never a shopper's redirect parameter. */
+    public function createHostedLink(string $order, int $xaf, string $returnUrl): array
+    {
+        $this->validate($order, $xaf);
+        if (! filter_var($returnUrl, FILTER_VALIDATE_URL) || parse_url($returnUrl, PHP_URL_SCHEME) !== 'https'
+            || parse_url($returnUrl, PHP_URL_USER) !== null || parse_url($returnUrl, PHP_URL_PASS) !== null) {
+            throw new InvalidArgumentException('Invalid CamPay return address.');
+        }
+        $response = $this->request()->post($this->origin.'/api/get_payment_link/', [
+            'amount' => (string) $xaf, 'currency' => 'XAF', 'external_reference' => $order,
+            'description' => 'KURSA order '.$order, 'redirect_url' => $returnUrl,
+            'failure_redirect_url' => $returnUrl, 'payment_options' => 'MOMO',
+        ]);
+        $id = $response->json('reference');
+        $url = $response->json('link');
+        $hosts = $this->origin === 'https://demo.campay.net' ? ['demo.campay.net'] : ['campay.net', 'www.campay.net'];
+        if ($response->status() !== 200 || ! $this->uuid($id) || ! is_string($url)
+            || ! filter_var($url, FILTER_VALIDATE_URL) || preg_match('/[[:cntrl:][:space:]\\\\\\\\]/', $url)
+            || parse_url($url, PHP_URL_SCHEME) !== 'https' || ! in_array(parse_url($url, PHP_URL_HOST), $hosts, true)
+            || parse_url($url, PHP_URL_USER) !== null || parse_url($url, PHP_URL_PASS) !== null
+            || parse_url($url, PHP_URL_PORT) !== null || parse_url($url, PHP_URL_FRAGMENT) !== null) {
+            throw new RuntimeException('CamPay payment link unconfirmed. Reconcile before retrying.');
+        }
+
+        return ['reference' => $id, 'link' => $url];
     }
 
     /** Relies only on a fresh authenticated receipt, never on the callback contents. */
@@ -82,6 +110,7 @@ final class CamPayCollectionClient
             || ! preg_match('/\A'.preg_quote((string) $xaf, '/').'(?:\.0+)?\z/', (string) $amount)) {
             throw new RuntimeException('CamPay receipt does not match the expected collection.');
         }
+
         return true;
     }
 }
