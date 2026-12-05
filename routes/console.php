@@ -310,3 +310,5 @@ Schedule::call(static function (): void {
         app(\App\Services\Subscriptions\SalesFormTierIntent::class)->pruneExpired();
     }
 })->name('subscription-tier-intent-prune')->everyFifteenMinutes()->onOneServer()->withoutOverlapping();
+
+Schedule::command(\App\Console\Commands\AttachVercelDomains::class)->everyFiveMinutes()->onOneServer()->withoutOverlapping(10)->runInBackground();
