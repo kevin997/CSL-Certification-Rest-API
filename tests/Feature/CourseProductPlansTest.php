@@ -8,6 +8,7 @@ use App\Models\CourseProductPlan;
 use App\Models\Environment;
 use App\Models\User;
 use App\Services\Subscriptions\PlanCheckoutGate;
+use App\Services\Subscriptions\SubscriptionTierQuote;
 use App\Support\Tenancy\EnvironmentContext;
 use App\Support\Tenancy\EnvironmentResolver;
 use Illuminate\Http\Request;
@@ -45,12 +46,17 @@ final class CourseProductPlansTest extends TestCase
         $this->assertSame('10.50', $terms['price']);
         $this->assertSame($p, $terms['product_id']);
         $this->assertSame($created['id'], $terms['plan_id']);
+        $learner = User::factory()->create();
+        $quote = app(SubscriptionTierQuote::class);
+        $this->assertSame($terms, DB::transaction(fn () => $quote->forPurchase($space->id, $p, $created['id'], $learner->id)));
+        $this->assertFalse(config('subscription-checkout.signed_in_tiers'));
+
         $this->assertDatabaseCount('orders', 0);
         $r->merge(['active' => false]);
         $controller->save($r, $p, $created['id']);
         $this->assertSame([], $controller->catalog($r, $space->id, $p)->getData(true)['data']['plans']);
         $this->assertSame(409, PlanCheckoutGate::previewOnly($r, $space->id, [$p])->getStatusCode());
         $this->expectException(NotFoundHttpException::class);
-        $controller->catalog($r,$space->id + 100,$p);
+        $controller->catalog($r, $space->id + 100, $p);
     }
 }

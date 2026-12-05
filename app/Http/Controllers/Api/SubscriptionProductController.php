@@ -234,6 +234,7 @@ class SubscriptionProductController extends Controller
             'products' => 'required|array|min:1',
             'products.*.id' => 'required|exists:products,id',
             'products.*.quantity' => 'required|integer|min:1',
+            'products.*.subscription_plan_id' => 'sometimes|required|integer|min:1',
             'payment_method' => 'required|exists:payment_gateway_settings,id',
             'billing_address' => 'required|string|max:255',
             'billing_city' => 'required|string|max:255',
@@ -246,8 +247,17 @@ class SubscriptionProductController extends Controller
             return response()->json(['errors' => $validator->errors()], 422);
         }
 
-        if ($blocked = \App\Services\Subscriptions\PlanCheckoutGate::previewOnly($request, (int) $environment->id, collect($request->input('products'))->pluck('id')->all())) {
-            return $blocked;
+        $tierRequested = collect($request->input('products'))->contains(fn ($item) => isset($item['subscription_plan_id']));
+        if (! $tierRequested || ! config('subscription-checkout.signed_in_tiers')) {
+            if ($blocked = \App\Services\Subscriptions\PlanCheckoutGate::previewOnly($request, (int) $environment->id, collect($request->input('products'))->pluck('id')->all())) {
+                return $blocked;
+            }
+        }
+
+        if ($tierRequested) {
+            $context = $request->attributes->get(\App\Support\Tenancy\EnvironmentResolver::REQUEST_ATTRIBUTE);
+            abort_unless($context?->environment?->isDomainLive() && (int) $context->environment->id === (int) $environment->id, 404);
+            abort_unless(count($request->input('products')) === 1 && (int) $request->input('products.0.quantity') === 1, 422, 'Choose one plan per checkout.');
         }
 
         if (strtolower($request->input('email')) !== strtolower($user->email)) {
@@ -278,15 +288,26 @@ class SubscriptionProductController extends Controller
         try {
             DB::beginTransaction();
 
+            $terms = null;
+            if ($tierRequested) {
+                try {
+                    $terms = app(\App\Services\Subscriptions\SubscriptionTierQuote::class)
+                        ->forPurchase((int) $environment->id, (int) $productsInput[0]['id'], (int) $productsInput[0]['subscription_plan_id'], (int) $user->id);
+                } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+                    DB::rollBack();
+                    throw $e;
+                }
+            }
+
             event(new UserCreatedDuringCheckout($user, $environment, false));
 
             $totalAmount = 0;
             $orderItems = [];
             foreach ($productsInput as $item) {
                 $product = $products->get($item['id']);
-                $price = $product->discount_price ?? $product->price;
+                $price = $terms['price'] ?? $product->discount_price ?? $product->price;
                 $quantity = $item['quantity'];
-                $total = $price * $quantity;
+                $total = $terms['price'] ?? $price * $quantity;
                 $orderItems[] = ['product' => $product, 'quantity' => $quantity, 'price' => $price, 'total' => $total];
                 $totalAmount += $total;
             }
@@ -311,8 +332,8 @@ class SubscriptionProductController extends Controller
             $order->billing_country = $request->input('billing_country');
             $order->notes = $request->input('notes');
             $order->referral_id = $request->input('referral_id');
-            $order->total_amount = $totalAmount;
-            $order->currency = $firstProduct->currency;
+            $order->total_amount = $terms['price'] ?? $totalAmount;
+            $order->currency = $terms['currency'] ?? $firstProduct->currency;
             $order->save();
 
             foreach ($orderItems as $item) {
@@ -323,6 +344,10 @@ class SubscriptionProductController extends Controller
                 $orderItem->price = $item['price'];
                 $orderItem->total = $item['total'];
                 $orderItem->is_subscription = true;
+                if ($terms !== null) {
+                    $orderItem->course_product_plan_id = $terms['plan_id'];
+                    $orderItem->course_product_plan_terms = json_encode($terms, JSON_THROW_ON_ERROR);
+                }
                 $orderItem->save();
             }
 
@@ -371,6 +396,8 @@ class SubscriptionProductController extends Controller
                 'message' => 'Payment processing initiated',
                 'data' => $responseData,
             ]);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            throw $e;
         } catch (\Exception $e) {
             DB::rollBack();
             Log::error('Subscription product subscribe error: '.$e->getMessage(), [
@@ -421,6 +448,12 @@ class SubscriptionProductController extends Controller
 
         if (! $product->is_subscription) {
             return response()->json(['message' => 'Product is not a subscription product'], 400);
+        }
+
+        // Do not renew a tier subscription at the legacy product price. A later
+        // renewal release must copy the settled line's immutable terms.
+        if (OrderItem::query()->where('subscription_id', $subscription->id)->whereNotNull('course_product_plan_id')->exists()) {
+            return response()->json(['code' => 'subscription_plan_renewal_unavailable'], 409);
         }
 
         try {
