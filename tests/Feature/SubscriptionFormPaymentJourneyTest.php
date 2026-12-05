@@ -142,6 +142,12 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         $renewal = ['payment_method'=>$gateway->id, 'previous_order_item_id'=>$period->order_item_id];
         $this->postJson($renew, $renewal)->assertConflict()->assertJsonPath('code', 'subscription_plan_renewal_unavailable');
         config(['subscription-checkout.stripe_tier_renewals'=>true]);
+        $summary = $base.'/subscription-products/subscriptions/'.$period->product_subscription_id;
+        $this->getJson($summary)->assertOk()->assertJsonPath('data.subscription.tier_renewal.state', 'available')
+            ->assertJsonPath('data.subscription.tier_renewal.previous_order_item_id', (int) $period->order_item_id)
+            ->assertJsonPath('data.subscription.tier_renewal.price', '1000.00')
+            ->assertJsonPath('data.subscription.tier_renewal.currency', 'XAF');
+
         $started = $this->postJson($renew, $renewal);
         if ($loseResponse) {
             $started->assertConflict()->assertJsonPath('code', 'payment_status_unverified');
@@ -150,6 +156,9 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         }
         $renewalOrder = $started->json($loseResponse ? 'data.order_id' : 'data.order.id');
         $this->postJson($renew, $renewal)->assertConflict()->assertJsonPath('data.order_id', $renewalOrder);
+        $this->getJson($summary)->assertOk()->assertJsonPath('data.subscription.tier_renewal.state', 'pending')
+            ->assertJsonPath('data.subscription.tier_renewal.order_id', (string) $renewalOrder);
+
         $this->assertDatabaseCount('transactions', 2);
         $renewalTransaction = Transaction::where('order_id', $renewalOrder)->firstOrFail();
         $renewalReceipt = $receipt;
