@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\Admin\DomainVerificationController;
 use App\Http\Controllers\Api\Admin\EnvironmentPaymentConfigController;
 use App\Http\Controllers\Api\Admin\PasswordLinkController;
 use App\Http\Controllers\Api\Admin\SystemDashboardController;
+use App\Http\Controllers\Api\Admin\TaraPayoutController;
 use App\Http\Controllers\Api\Admin\WahaSessionController;
 use App\Http\Controllers\Api\Admin\WithdrawalRequestController;
 use App\Http\Controllers\Api\AnalyticsController;
@@ -1338,6 +1339,10 @@ Route::middleware(['auth:sanctum', 'environment.required'])->prefix('third-party
 
 // Admin API Endpoints for Payment Gateway Centralization
 Route::middleware(['auth:sanctum'])->prefix('admin')->group(function () {
+    Route::get('/tara-payout-destinations', [TaraPayoutController::class, 'destinations']);
+    Route::post('/tara-payout-destinations', [TaraPayoutController::class, 'storeDestination'])->middleware('throttle:30,1');
+    Route::post('/tara-payouts', [TaraPayoutController::class, 'store'])->middleware('throttle:10,1');
+
     // Commission Management
     Route::prefix('commissions')->group(function () {
         Route::get('/', [CommissionController::class, 'index']);

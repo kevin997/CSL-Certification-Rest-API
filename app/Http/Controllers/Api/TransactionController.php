@@ -16,6 +16,7 @@ use App\Models\Plan;
 use App\Models\Product;
 use App\Models\Subscription;
 use App\Models\Transaction;
+use App\Services\EnvironmentPaymentConfigService;
 use App\Services\PaymentGateways\PaymentGatewayFactory;
 use App\Services\Payments\PaymentGatewayResolver;
 use App\Services\Payments\RefundService;
@@ -408,19 +409,37 @@ class TransactionController extends Controller
                 'payload' => $request->all(),
             ]);
 
-            // Find the gateway settings for this environment
-            // The URL carries the TENANT environment (kept for attribution, and
-            // because URLs already issued to providers cannot be changed).
-            // Resolve the environment that actually owns the gateway before
-            // looking it up, or a centralized tenant misses here and silently
-            // verifies against the PLATFORM gateway's secrets below.
-            //
-            // activeOnly is false deliberately: the replaced query did not
-            // filter status, and a gateway disabled after a payment was taken
-            // must still verify its own webhook rather than fall through.
+            // Prefer the account recorded on the transaction so earlier payment
+            // notifications continue to verify after the space connects a new account.
+            $databaseTransactionId = $gateway === 'stripe'
+                ? filter_var($request->input('data.object.metadata.transaction_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])
+                : false;
+
             $gatewaySettings = (is_numeric($environment_id)
                     ? app(PaymentGatewayResolver::class)
-                        ->forCode($gateway, (int) $environment_id, false)
+                        ->forWebhook($gateway, (int) $environment_id, array_values(array_filter([
+                            $request->input('productId'),
+                            $request->input('paymentId'),
+                            $request->input('reference'),
+                            $request->input('payment_ref'),
+                            $request->input('payment_id'),
+                            $request->input('id'),
+                            $request->input('metadata.transaction_id'),
+                            $request->input('resource.supplementary_data.related_ids.order_id'),
+                            $request->input('transaction_id'),
+                            $request->input('data.object.metadata.transaction_id'),
+                            $request->input('data.object.id'),
+                            $request->input('data.object.payment_intent'),
+                            $request->input('data.object.payment_intent.id'),
+                            $request->input('data.object.charge'),
+                            $request->input('data.object.charge.id'),
+                            $request->input('data.object.charge.payment_intent'),
+                            $request->input('data.object.charge.payment_intent.id'),
+                            $request->input('resource.custom_id'),
+                            $request->input('resource.id'),
+                            $request->input('data.metadata.transaction_id'),
+                            $request->input('data.id'),
+                        ], 'is_string')), $databaseTransactionId ?: null)
                     : null)
                 ?: PaymentGatewaySetting::withoutGlobalScopes()
                     ->whereNull('environment_id')
@@ -2971,7 +2990,12 @@ class TransactionController extends Controller
 
         if ($globalTransaction) {
             // Check if this is a supported plan transaction using basic detection
-            if ($this->isEnvironmentLicenceTransaction($globalTransaction)) {
+            $usesRecordedGateway = (int) $globalTransaction->payment_gateway_setting_id === (int) $gatewaySettings->id;
+            $usesLegacyGateway = ! $globalTransaction->payment_gateway_setting_id
+                && $globalTransaction->environment_id
+                && app(EnvironmentPaymentConfigService::class)->getLegacyEffectiveEnvironmentId((int) $globalTransaction->environment_id) === (int) $gatewaySettings->environment_id;
+
+            if ($usesRecordedGateway || $usesLegacyGateway || $this->isEnvironmentLicenceTransaction($globalTransaction)) {
                 Log::info('Supported plan transaction found with global webhook lookup', [
                     'reference' => $reference,
                     'gateway_environment_id' => $gatewaySettings->environment_id,
