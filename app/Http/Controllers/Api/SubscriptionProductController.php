@@ -234,6 +234,8 @@ class SubscriptionProductController extends Controller
             'products' => 'required|array|min:1',
             'products.*.id' => 'required|exists:products,id',
             'products.*.quantity' => 'required|integer|min:1',
+            'products.*.subscription_plan_id' => 'sometimes|required|integer|min:1',
+            'subscription_intent_id' => 'sometimes|required|uuid',
             'payment_method' => 'required|exists:payment_gateway_settings,id',
             'billing_address' => 'required|string|max:255',
             'billing_city' => 'required|string|max:255',
@@ -244,6 +246,20 @@ class SubscriptionProductController extends Controller
 
         if ($validator->fails()) {
             return response()->json(['errors' => $validator->errors()], 422);
+        }
+
+        $tierRequested = collect($request->input('products'))->contains(fn ($item) => isset($item['subscription_plan_id']));
+        abort_if($request->exists('subscription_intent_id') && (! $tierRequested || ! config('subscription-checkout.signed_in_tiers')), 409);
+        if (! $tierRequested || ! config('subscription-checkout.signed_in_tiers')) {
+            if ($blocked = \App\Services\Subscriptions\PlanCheckoutGate::previewOnly($request, (int) $environment->id, collect($request->input('products'))->pluck('id')->all())) {
+                return $blocked;
+            }
+        }
+
+        if ($tierRequested) {
+            $context = $request->attributes->get(\App\Support\Tenancy\EnvironmentResolver::REQUEST_ATTRIBUTE);
+            abort_unless($context?->environment?->isDomainLive() && (int) $context->environment->id === (int) $environment->id, 404);
+            abort_unless(count($request->input('products')) === 1 && (int) $request->input('products.0.quantity') === 1, 422, 'Choose one plan per checkout.');
         }
 
         if (strtolower($request->input('email')) !== strtolower($user->email)) {
@@ -274,15 +290,47 @@ class SubscriptionProductController extends Controller
         try {
             DB::beginTransaction();
 
+            $terms = null;
+            $intent = null;
+            if ($tierRequested) {
+                // Serialize first attempts, including classic checkout and independent form intents.
+                DB::table('users')->where('id', $user->id)->lockForUpdate()->first(['id']);
+                $existing = Order::query()->where('environment_id', $environment->id)
+                    ->where('user_id', $user->id)->where('type', Order::TYPE_SUBSCRIPTION_PRODUCT)
+                    ->whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSING])
+                    ->whereHas('items', fn ($q) => $q->where('product_id', $productsInput[0]['id'])
+                        ->whereNotNull('course_product_plan_id'))->first();
+                if ($existing !== null) {
+                    DB::rollBack();
+
+                    return response()->json(['success' => false, 'code' => 'payment_status_unverified',
+                        'message' => 'Check the existing subscription order before retrying.',
+                        'data' => ['order_id' => $existing->id]], 409);
+                }
+                abort_unless(app(\App\Services\Learner\SubscriptionContentEligibility::class)
+                    ->supportsPlainTextCourseProduct((int) $environment->id, (int) $productsInput[0]['id']),
+                    409, 'This course cannot yet be protected by a subscription.');
+                if ($request->filled('subscription_intent_id')) {
+                    $intent = app(\App\Services\Subscriptions\SalesFormTierIntent::class)
+                        ->lockForCheckout($request->input('subscription_intent_id'), (int) $environment->id, (int) $user->id);
+                    abort_unless((int) $intent->product_id === (int) $productsInput[0]['id']
+                        && (int) $intent->course_product_plan_id === (int) $productsInput[0]['subscription_plan_id'], 404);
+                    $terms = json_decode($intent->terms, true, flags: JSON_THROW_ON_ERROR);
+                } else {
+                    $terms = app(\App\Services\Subscriptions\SubscriptionTierQuote::class)
+                        ->forPurchase((int) $environment->id, (int) $productsInput[0]['id'], (int) $productsInput[0]['subscription_plan_id'], (int) $user->id);
+                }
+            }
+
             event(new UserCreatedDuringCheckout($user, $environment, false));
 
             $totalAmount = 0;
             $orderItems = [];
             foreach ($productsInput as $item) {
                 $product = $products->get($item['id']);
-                $price = $product->discount_price ?? $product->price;
+                $price = $terms['price'] ?? $product->discount_price ?? $product->price;
                 $quantity = $item['quantity'];
-                $total = $price * $quantity;
+                $total = $terms['price'] ?? $price * $quantity;
                 $orderItems[] = ['product' => $product, 'quantity' => $quantity, 'price' => $price, 'total' => $total];
                 $totalAmount += $total;
             }
@@ -307,9 +355,12 @@ class SubscriptionProductController extends Controller
             $order->billing_country = $request->input('billing_country');
             $order->notes = $request->input('notes');
             $order->referral_id = $request->input('referral_id');
-            $order->total_amount = $totalAmount;
-            $order->currency = $firstProduct->currency;
+            $order->total_amount = $terms['price'] ?? $totalAmount;
+            $order->currency = $terms['currency'] ?? $firstProduct->currency;
             $order->save();
+            if ($intent !== null) {
+                app(\App\Services\Subscriptions\SalesFormTierIntent::class)->consumeForOrder($intent, $order);
+            }
 
             foreach ($orderItems as $item) {
                 $orderItem = new OrderItem;
@@ -319,6 +370,10 @@ class SubscriptionProductController extends Controller
                 $orderItem->price = $item['price'];
                 $orderItem->total = $item['total'];
                 $orderItem->is_subscription = true;
+                if ($terms !== null) {
+                    $orderItem->course_product_plan_id = $terms['plan_id'];
+                    $orderItem->course_product_plan_terms = json_encode($terms, JSON_THROW_ON_ERROR);
+                }
                 $orderItem->save();
             }
 
@@ -335,6 +390,12 @@ class SubscriptionProductController extends Controller
                 ], 400);
             }
 
+            if ($terms !== null) {
+                // The provider can accept a payment even if its response is lost.
+                // Keep the order and form intent committed before contacting it.
+                DB::commit();
+            }
+
             $paymentService = $this->makePaymentService();
             $paymentResult = $paymentService->createPayment(
                 $order->id,
@@ -343,6 +404,20 @@ class SubscriptionProductController extends Controller
                 $environment->name
             );
 
+            if ($terms !== null && ! ($paymentResult['success'] ?? false)) {
+                if (($paymentResult['code'] ?? null) === 'tier_quote_mismatch') {
+                    return response()->json(['success' => false, 'code' => 'tier_quote_mismatch',
+                        'message' => 'The charge does not match the selected subscription plan.'], 409);
+                }
+
+                // The provider may have accepted an attempt before a failure or
+                // timeout. Keep the existing order for reconciliation, do not
+                // claim success, notify, or invite an automatic new attempt.
+                return response()->json(['success' => false, 'code' => 'payment_status_unverified',
+                    'message' => 'We could not verify whether payment started. Check the existing order before retrying.',
+                    'data' => ['order_id' => $order->id]], 409);
+            }
+
             $responseData = [
                 'user' => $user,
                 'transaction' => $paymentResult['transaction'] ?? null,
@@ -350,7 +425,9 @@ class SubscriptionProductController extends Controller
             ];
             $responseData = array_merge($responseData, $this->buildPaymentResponseData($paymentResult));
 
-            DB::commit();
+            if ($terms === null) {
+                DB::commit();
+            }
 
             // Dispatch OrderCreated notification
             try {
@@ -367,6 +444,9 @@ class SubscriptionProductController extends Controller
                 'message' => 'Payment processing initiated',
                 'data' => $responseData,
             ]);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            DB::rollBack();
+            throw $e;
         } catch (\Exception $e) {
             DB::rollBack();
             Log::error('Subscription product subscribe error: '.$e->getMessage(), [
@@ -417,6 +497,12 @@ class SubscriptionProductController extends Controller
 
         if (! $product->is_subscription) {
             return response()->json(['message' => 'Product is not a subscription product'], 400);
+        }
+
+        // Do not renew a tier subscription at the legacy product price. A later
+        // renewal release must copy the settled line's immutable terms.
+        if (OrderItem::query()->where('subscription_id', $subscription->id)->whereNotNull('course_product_plan_id')->exists()) {
+            return response()->json(['code' => 'subscription_plan_renewal_unavailable'], 409);
         }
 
         try {
@@ -650,6 +736,11 @@ class SubscriptionProductController extends Controller
                 'success' => false,
                 'message' => 'This order is not a subscription product order',
             ], 400);
+        }
+
+        if ($order->hasSubscriptionTier()) {
+            return response()->json(['success' => false, 'code' => 'payment_status_unverified',
+                'message' => 'Reconcile the existing subscription payment before retrying.'], 409);
         }
 
         if ($order->status !== Order::STATUS_PENDING) {

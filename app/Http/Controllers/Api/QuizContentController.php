@@ -278,7 +278,8 @@ class QuizContentController extends Controller
         $template = Template::findOrFail($block->template_id);
 
         // Check if user has access to this template
-        if (!$template->is_public && $template->created_by !== Auth::id()) {
+        if (!$template->is_public && $template->created_by !== Auth::id()
+            && request()->attributes->get('authorized_subscription_template') !== (int) $template->id) {
             return response()->json([
                 'status' => 'error',
                 'message' => 'You do not have permission to view this content',

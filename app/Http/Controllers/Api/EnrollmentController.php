@@ -382,6 +382,19 @@ class EnrollmentController extends Controller
         // Apply pagination
         $perPage = $request->input('per_page', 15);
         $enrollments = $query->with('course')->paginate($perPage);
+        $periods = app(\App\Services\Learner\PaidCoursePeriods::class);
+        $enrollments->through(function (Enrollment $enrollment) use ($periods) {
+            if ($enrollment->subscription_only || $enrollment->is_provisional) {
+                $allowed = $enrollment->course && $periods->allowsTemplate(
+                    (int) $enrollment->environment_id, (int) $enrollment->user_id,
+                    (int) $enrollment->course->template_id, (int) $enrollment->course_id
+                );
+                if ($allowed || $enrollment->subscription_only) {
+                    $enrollment->setAttribute('learning_access', $allowed ? 'allowed' : 'subscription_renewal_required');
+                }
+            }
+            return $enrollment;
+        });
 
         return response()->json([
             'status' => 'success',

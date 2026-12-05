@@ -44,7 +44,7 @@ class SalesFormSubmissionController extends Controller
         $form = SalesForm::withoutGlobalScopes()
             ->with([
                 'fields',
-                'products:id,name,slug,price,discount_price,currency,thumbnail_path',
+                'products:id,name,slug,price,discount_price,currency,thumbnail_path,is_subscription',
                 'products.courses:id,title,template_id',
                 'products.courses.template:id',
                 'products.courses.template.blocks:id,template_id,title,order',
@@ -172,6 +172,32 @@ class SalesFormSubmissionController extends Controller
                 'success' => false,
                 'message' => 'Invalid environment.',
             ], 400);
+        }
+
+        if ($request->exists('subscription_plan_id') && config('subscription-checkout.signed_in_tiers')) {
+            $learner = $request->user('sanctum');
+            abort_unless($learner, 401);
+            $context = $request->attributes->get(\App\Support\Tenancy\EnvironmentResolver::REQUEST_ATTRIBUTE);
+            abort_unless($context?->environment?->isDomainLive() && (int) $context->environment->id === (int) $environment->id, 404);
+            abort_unless(strcasecmp($learner->email, $request->email) === 0, 403);
+            $selected = $request->validate(['subscription_plan_id' => 'required|integer|min:1']);
+            abort_unless($products->count() === 1, 422, 'Choose one subscription product.');
+            abort_unless(app(\App\Services\Learner\SubscriptionContentEligibility::class)
+                ->supportsPlainTextCourseProduct((int) $environment->id, (int) $products->first()->id),
+                409, 'This course cannot yet be protected by a subscription.');
+
+            $answers = $validator->validated()['answers'];
+            abort_if(strlen(json_encode($answers, JSON_THROW_ON_ERROR)) > 16384, 422, 'Form answers are too large.');
+            $intent = app(\App\Services\Subscriptions\SalesFormTierIntent::class)->issue(
+                (int) $environment->id, (int) $learner->id, $slug, (int) $products->first()->id,
+                (int) $selected['subscription_plan_id'], $answers,
+            );
+
+            return response()->json(['data' => ['subscription_intent_id' => $intent]], 201)->header('Cache-Control', 'private, no-store');
+        }
+
+        if ($blocked = \App\Services\Subscriptions\PlanCheckoutGate::previewOnly($request, (int) $environment->id, $products->pluck('id')->all())) {
+            return $blocked;
         }
 
         $meta = app(MetaConversionsService::class);
