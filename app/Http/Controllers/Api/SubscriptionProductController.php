@@ -235,6 +235,7 @@ class SubscriptionProductController extends Controller
             'products.*.id' => 'required|exists:products,id',
             'products.*.quantity' => 'required|integer|min:1',
             'products.*.subscription_plan_id' => 'sometimes|required|integer|min:1',
+            'subscription_intent_id' => 'sometimes|required|uuid',
             'payment_method' => 'required|exists:payment_gateway_settings,id',
             'billing_address' => 'required|string|max:255',
             'billing_city' => 'required|string|max:255',
@@ -248,6 +249,7 @@ class SubscriptionProductController extends Controller
         }
 
         $tierRequested = collect($request->input('products'))->contains(fn ($item) => isset($item['subscription_plan_id']));
+        abort_if($request->exists('subscription_intent_id') && (! $tierRequested || ! config('subscription-checkout.signed_in_tiers')), 409);
         if (! $tierRequested || ! config('subscription-checkout.signed_in_tiers')) {
             if ($blocked = \App\Services\Subscriptions\PlanCheckoutGate::previewOnly($request, (int) $environment->id, collect($request->input('products'))->pluck('id')->all())) {
                 return $blocked;
@@ -289,13 +291,17 @@ class SubscriptionProductController extends Controller
             DB::beginTransaction();
 
             $terms = null;
+            $intent = null;
             if ($tierRequested) {
-                try {
+                if ($request->filled('subscription_intent_id')) {
+                    $intent = app(\App\Services\Subscriptions\SalesFormTierIntent::class)
+                        ->lockForCheckout($request->input('subscription_intent_id'), (int) $environment->id, (int) $user->id);
+                    abort_unless((int) $intent->product_id === (int) $productsInput[0]['id']
+                        && (int) $intent->course_product_plan_id === (int) $productsInput[0]['subscription_plan_id'], 404);
+                    $terms = json_decode($intent->terms, true, flags: JSON_THROW_ON_ERROR);
+                } else {
                     $terms = app(\App\Services\Subscriptions\SubscriptionTierQuote::class)
                         ->forPurchase((int) $environment->id, (int) $productsInput[0]['id'], (int) $productsInput[0]['subscription_plan_id'], (int) $user->id);
-                } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
-                    DB::rollBack();
-                    throw $e;
                 }
             }
 
@@ -335,6 +341,9 @@ class SubscriptionProductController extends Controller
             $order->total_amount = $terms['price'] ?? $totalAmount;
             $order->currency = $terms['currency'] ?? $firstProduct->currency;
             $order->save();
+            if ($intent !== null) {
+                app(\App\Services\Subscriptions\SalesFormTierIntent::class)->consumeForOrder($intent, $order);
+            }
 
             foreach ($orderItems as $item) {
                 $orderItem = new OrderItem;
@@ -397,6 +406,7 @@ class SubscriptionProductController extends Controller
                 'data' => $responseData,
             ]);
         } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            DB::rollBack();
             throw $e;
         } catch (\Exception $e) {
             DB::rollBack();

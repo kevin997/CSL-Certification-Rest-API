@@ -2,7 +2,10 @@
 
 namespace App\Services\Subscriptions;
 
+use App\Models\Order;
 use App\Models\SalesForm;
+use App\Models\SalesFormSubmission;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -11,9 +14,9 @@ final class SalesFormTierIntent
 {
     public function __construct(private readonly SubscriptionTierQuote $quotes) {}
 
-    public function issue(int $tenantId, int $learnerId, string $slug, int $productId, int $planId): string
+    public function issue(int $tenantId, int $learnerId, string $slug, int $productId, int $planId, array $answers = []): string
     {
-        return DB::transaction(function () use ($tenantId, $learnerId, $slug, $productId, $planId) {
+        return DB::transaction(function () use ($tenantId, $learnerId, $slug, $productId, $planId, $answers) {
             $form = SalesForm::query()->where('environment_id', $tenantId)
                 ->where('slug', $slug)->where('status', SalesForm::STATUS_PUBLISHED)
                 ->lockForUpdate()->first();
@@ -28,6 +31,7 @@ final class SalesFormTierIntent
                 'user_id' => $learnerId,
                 'product_id' => $productId,
                 'course_product_plan_id' => $planId,
+                'encrypted_answers' => Crypt::encryptString(json_encode($answers, JSON_THROW_ON_ERROR)),
                 'terms' => json_encode($terms, JSON_THROW_ON_ERROR),
                 'expires_at' => now()->addMinutes(15),
                 'created_at' => now(),
@@ -55,6 +59,30 @@ final class SalesFormTierIntent
         abort_unless($terms === $quoted, 409, 'Plan terms changed; start again from the sales form.');
 
         return $intent;
+    }
+
+    public function consumeForOrder(object $intent, Order $order): void
+    {
+        abort_unless(DB::transactionLevel() > 0 && (int) $order->environment_id === (int) $intent->environment_id
+            && (int) $order->user_id === (int) $intent->user_id && $order->type === Order::TYPE_SUBSCRIPTION_PRODUCT, 404);
+        $claimed = DB::table('sales_form_tier_intents')->where('id', $intent->id)->whereNull('order_id')
+            ->update(['order_id' => $order->id, 'encrypted_answers' => null, 'updated_at' => now()]);
+        abort_unless($claimed === 1, 409, 'This form checkout was already used.');
+
+        $submission = SalesFormSubmission::create([
+            'sales_form_id' => $intent->sales_form_id,
+            'environment_id' => $intent->environment_id,
+            'user_id' => $intent->user_id,
+            'access_code' => SalesFormSubmission::generateUniqueAccessCode(),
+            'answers' => $intent->encrypted_answers ? json_decode(Crypt::decryptString($intent->encrypted_answers), true, flags: JSON_THROW_ON_ERROR) : [],
+            'name' => $order->billing_name,
+            'email' => $order->billing_email,
+            'phone' => $order->phone_number,
+            'status' => SalesFormSubmission::STATUS_PENDING,
+        ]);
+        $order->sales_form_submission_id = $submission->id;
+        $order->save();
+        SalesForm::where('environment_id', $intent->environment_id)->whereKey($intent->sales_form_id)->increment('submissions_count');
     }
 
     private function includesProduct(int $formId, int $productId): bool
