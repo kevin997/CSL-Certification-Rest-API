@@ -1154,6 +1154,9 @@ Route::middleware(['auth:sanctum', 'environment.required'])->group(function () {
 });
 
 // Payment Routes
+Route::match(['get','post'],'/webhooks/campay/{spaceId}', \App\Http\Controllers\Api\CamPaySpaceWebhookController::class)->whereNumber('spaceId')->middleware('throttle:120,1');
+Route::post('/webhooks/flutterwave/{environment}', \App\Http\Controllers\Api\FlutterwaveWebhookController::class)
+    ->whereNumber('environment')->middleware('throttle:120,1');
 Route::post('/payments/paystack/sandbox/{transaction}/start', [\App\Http\Controllers\Api\PaystackNigeriaController::class, 'start'])
     ->whereNumber('transaction')->middleware(['auth:sanctum', 'environment.required', 'throttle:20,1']);
 Route::group(['prefix' => 'payments'], function () {

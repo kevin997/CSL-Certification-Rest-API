@@ -3,6 +3,7 @@
 namespace App\Services\Sales;
 
 use App\Models\Order;
+use App\Services\PaymentGateways\FlutterwaveSpaceCheckout;
 use App\Support\Sales\SalesFormCheckoutToken;
 
 /**
@@ -34,7 +35,7 @@ class OrderContinueUrl
         }
 
         $gateway = $order->salesFormSubmission?->salesForm?->settings['payment_gateway_code'] ?? null;
-        if (is_string($gateway) && $gateway !== '') {
+        if (is_string($gateway) && $gateway !== '' && (!in_array($gateway,[FlutterwaveSpaceCheckout::CODE,'campay'],true) || $order->currency === 'XAF')) {
             $query['payment_gateway'] = $gateway;
         }
 

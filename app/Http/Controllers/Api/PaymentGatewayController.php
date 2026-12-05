@@ -5,6 +5,9 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\PaymentGatewaySetting;
 use App\Services\PaymentGateways\PaymentGatewayFactory;
+use App\Services\PaymentGateways\FlutterwaveSpaceCheckout;
+use App\Support\Tenancy\EnvironmentResolver;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
@@ -36,12 +39,52 @@ class PaymentGatewayController extends Controller
 {
     private const SENSITIVE_SETTING_KEYS = [
         'api_key',
+        'access_token',
         'client_secret',
         'secret_key',
         'webhook_secret',
         'service_secret',
         'test_secret_key',
     ];
+
+    private function flutterwaveOwner(Request $request): int
+    {
+        $space = $request->attributes->get(EnvironmentResolver::REQUEST_ATTRIBUTE)?->environment;
+        abort_unless($space?->isDomainLive() && $space->is_active && !$space->is_demo && $request->user()
+            && (int)$space->owner_id === (int)$request->user()->getAuthIdentifier(),403);
+        abort_if($request->filled('environment_id') && (int)$request->input('environment_id') !== (int)$space->id,403);
+        return (int)$space->id;
+    }
+
+    private function protectFlutterwaveSettings(array $incoming, array $saved = []): array
+    {
+        foreach (['secret_key','webhook_secret'] as $field) {
+            $v = $incoming[$field] ?? null;
+            if ($v === null || $v === '' || (is_string($v) && str_starts_with($v,'••••'))) {
+                abort_unless(isset($saved[$field]),422,'Missing Flutterwave credentials.');
+                continue;
+            }
+            abort_unless(is_string($v) && strlen($v) <= 512 && trim($v) === $v && strlen($v) >= 8,422,'Invalid Flutterwave credential.');
+            abort_if($field === 'secret_key' && !preg_match('/^FLWSECK-[^\s]+$/D',$v),422,'Use a Flutterwave live secret key.');
+            $saved[$field] = Crypt::encryptString($v);
+        }
+        return array_intersect_key($saved,array_flip(['secret_key','webhook_secret']));
+    }
+
+    private function protectCamPaySettings(array $incoming,array $saved=[]): array
+    {
+        foreach (['access_token','webhook_secret'] as $field) {
+            $v=$incoming[$field]??null;
+            if ($v === null || $v === '' || (is_string($v) && str_starts_with($v,'••••'))) {
+                abort_unless(isset($saved[$field]),422,'Missing CamPay credentials.');
+                continue;
+            }
+            abort_unless(is_string($v) && strlen($v)>=8 && strlen($v)<=512 && !preg_match('/[[:space:][:cntrl:]]/',$v),422,'Invalid CamPay credential.');
+            if (isset($saved[$field]) && hash_equals(Crypt::decryptString($saved[$field]),$v)) continue;
+            $saved[$field]=Crypt::encryptString($v);
+        }
+        return array_intersect_key($saved,array_flip(['access_token','webhook_secret']));
+    }
 
     private function normalizeSettings($settings): array
     {
@@ -236,8 +279,8 @@ class PaymentGatewayController extends Controller
         // Validate request data
         $validator = Validator::make($request->all(), [
             'environment_id' => 'nullable|integer|exists:environments,id',
-            'gateway_name' => 'required|string|in:' . implode(',', PaymentGatewayFactory::getAvailableGateways()),
-            'code' => 'required|string|in:' . implode(',', PaymentGatewayFactory::getAvailableGateways()),
+            'gateway_name' => 'required|string|in:' . implode(',', [...PaymentGatewayFactory::getAvailableGateways(), 'flutterwave', 'campay']),
+            'code' => 'required|string|in:' . implode(',', [...PaymentGatewayFactory::getAvailableGateways(), 'flutterwave', 'campay']),
             'name' => 'required|string|max:255',
             'description' => 'nullable|string',
             'status' => 'required|boolean',
@@ -281,6 +324,21 @@ class PaymentGatewayController extends Controller
         $environmentId = $request->input('environment_id', null);
         $callbackEnvironmentId = $environmentId ?: 'platform';
 
+        $isFlutterwave = in_array('flutterwave',[$request->input('code'),$request->input('gateway_name')],true);
+        if ($isFlutterwave) {
+            abort_unless($request->input('code') === 'flutterwave' && $request->input('gateway_name') === 'flutterwave' && $request->input('mode') === 'live',422);
+            $environmentId = $this->flutterwaveOwner($request);
+            $request->merge(['environment_id'=>$environmentId,'settings'=>$this->protectFlutterwaveSettings($request->input('settings'))]);
+            $callbackEnvironmentId = $environmentId;
+        }
+
+        $isCamPay=in_array('campay',[$request->input('code'),$request->input('gateway_name')],true);
+        if ($isCamPay) {
+            abort_unless($request->input('code') === 'campay' && $request->input('gateway_name') === 'campay' && $request->input('mode') === 'live',422);
+            $environmentId=$this->flutterwaveOwner($request);
+            $request->merge(['environment_id'=>$environmentId,'settings'=>$this->protectCamPaySettings($request->input('settings'))]);
+            $callbackEnvironmentId=$environmentId;
+        }
         // Generate callback URLs using route helpers
         $webhookUrl = $request->input('webhook_url') ?: route('api.transactions.webhook', [
             'gateway' => $request->input('code'),
@@ -304,7 +362,7 @@ class PaymentGatewayController extends Controller
             'status' => $request->input('status'),
             'mode' => $request->input('mode'),
             'is_default' => false,
-            'webhook_url' => $webhookUrl,
+            'webhook_url' => $isFlutterwave ? FlutterwaveSpaceCheckout::webhookUrl($environmentId) : ($isCamPay ? rtrim(config('app.url'),'/').'/api/webhooks/campay/'.$environmentId : $webhookUrl),
             'success_url' => $successUrl,
             'failure_url' => $failureUrl,
             'settings' => json_encode($request->input('settings')),
@@ -572,8 +630,34 @@ class PaymentGatewayController extends Controller
             'environment_id' => $callbackEnvironmentId
         ]);
 
+        if ($paymentGateway->code === 'flutterwave' || in_array('flutterwave',[$request->input('code'),$request->input('gateway_name')],true)) {
+            $space = $this->flutterwaveOwner($request);
+            abort_unless((int)$paymentGateway->environment_id === $space && $paymentGateway->code === 'flutterwave'
+                && $request->input('code','flutterwave') === 'flutterwave' && $request->input('gateway_name','flutterwave') === 'flutterwave'
+                && $request->input('mode','live') === 'live',422);
+            $updateData['webhook_url'] = FlutterwaveSpaceCheckout::webhookUrl($space);
+            if ($request->has('settings')) {
+                $current = $this->normalizeSettings($paymentGateway->settings);
+                $new = $this->protectFlutterwaveSettings($request->input('settings'),$current);
+                abort_if($new !== $current && $paymentGateway->transactions()->where('status','pending')->exists(),409,'Reconcile pending payments before rotating these credentials.');
+                $updateData['settings'] = json_encode($new);
+            }
+        }
+
+        if ($paymentGateway->code === 'campay' || in_array('campay',[$request->input('code'),$request->input('gateway_name')],true)) {
+            $space=$this->flutterwaveOwner($request);
+            abort_unless((int)$paymentGateway->environment_id === $space && $paymentGateway->code === 'campay'
+                && $request->input('code','campay') === 'campay' && $request->input('gateway_name','campay') === 'campay' && $request->input('mode','live') === 'live',422);
+            $updateData['webhook_url']=rtrim(config('app.url'),'/').'/api/webhooks/campay/'.$space;
+            if ($request->has('settings')) {
+                $current=$this->normalizeSettings($paymentGateway->settings);
+                $new=$this->protectCamPaySettings($request->input('settings'),$current);
+                abort_if($new !== $current && $paymentGateway->transactions()->whereIn('status',['pending','processing'])->exists(),409,'Reconcile pending payments before rotating these credentials.');
+                $updateData['settings']=json_encode($new);
+            }
+        }
         // Handle settings update
-        if ($request->has('settings')) {
+        if ($request->has('settings') && !in_array($paymentGateway->code,['flutterwave','campay'],true)) {
             // Get current settings
             $currentSettings = $this->normalizeSettings($paymentGateway->settings);
 
@@ -670,6 +754,8 @@ class PaymentGatewayController extends Controller
     public function destroy($id)
     {
         $paymentGateway = PaymentGatewaySetting::findOrFail($id);
+
+        if (in_array($paymentGateway->code,['flutterwave','campay'],true)) abort_unless((int)$paymentGateway->environment_id === $this->flutterwaveOwner(request()),403);
 
         // Check if payment gateway is in use
         $transactionCount = $paymentGateway->transactions()->count();
@@ -804,13 +890,12 @@ class PaymentGatewayController extends Controller
             [
                 'code' => 'campay',
                 'name' => 'CamPay',
-                'description' => 'Process mobile money payments with CamPay',
-                'coming_soon' => true,
-                'required_settings' => [
-                    'api_key' => 'API Key',
-                    'api_secret' => 'API Secret',
-                    'webhook_secret' => 'Webhook Secret (optional)'
-                ]
+                'description' => 'Cameroon Mobile Money payments, charged in XAF.',
+                'supported_modes'=>['live'],
+                'supported_currencies'=>['XAF'],
+                'checkout_webhook_url'=>($space=request()->attributes->get(EnvironmentResolver::REQUEST_ATTRIBUTE)?->environment)?->isDomainLive() ? rtrim(config('app.url'),'/').'/api/webhooks/campay/'.$space->id : null,
+                'required_settings'=>['access_token'=>'Permanent access token','webhook_secret'=>'Webhook key']
+
             ],
             [
                 'code' => 'cinetpay',
@@ -837,13 +922,12 @@ class PaymentGatewayController extends Controller
             [
                 'code' => 'flutterwave',
                 'name' => 'Flutterwave',
-                'description' => 'Process card, bank, and mobile money payments with Flutterwave',
-                'coming_soon' => true,
+                'description' => 'Hosted checkout for XAF mobile money payments. The learner authorizes each payment.',
+                'supported_modes' => ['live'],
+                'checkout_webhook_url' => ($space = request()->attributes->get(EnvironmentResolver::REQUEST_ATTRIBUTE)?->environment)?->isDomainLive() ? FlutterwaveSpaceCheckout::webhookUrl((int)$space->id) : null,
                 'required_settings' => [
-                    'public_key' => 'Public Key',
-                    'secret_key' => 'Secret Key',
-                    'encryption_key' => 'Encryption Key (optional)',
-                    'webhook_secret' => 'Webhook Secret (optional)'
+                    'secret_key' => 'Live secret key',
+                    'webhook_secret' => 'Webhook secret hash'
                 ]
             ],
             [

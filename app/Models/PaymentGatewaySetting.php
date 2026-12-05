@@ -57,9 +57,14 @@ class PaymentGatewaySetting extends Model
         });
 
         static::updated(function ($gateway) {
+            // getChanges() can contain raw JSON strings. Never pass credentials
+            // or callback URLs into the audit log, even when they were unchanged.
+            $fields = array_flip(['gateway_name', 'code', 'status', 'is_default', 'mode']);
+            $changes = array_intersect_key($gateway->getChanges(), $fields);
             self::auditGatewaySettingEvent($gateway, 'updated', [
-                'changes' => $gateway->getChanges(),
-                'previous' => $gateway->getOriginal(),
+                'changes' => $changes,
+                'previous' => array_intersect_key($gateway->getOriginal(), $changes),
+                'settings_changed' => $gateway->wasChanged('settings'),
             ]);
         });
 

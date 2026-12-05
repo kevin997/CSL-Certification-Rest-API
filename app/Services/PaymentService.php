@@ -13,6 +13,7 @@ use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Services\Commission\CommissionService;
+use App\Services\PaymentGateways\FlutterwaveSpaceCheckout;
 use App\Services\PaymentGateways\PaymentGatewayFactory;
 use App\Services\PaymentGateways\PaymentGatewayInterface;
 use App\Services\Payments\PaymentGatewayResolver;
@@ -120,6 +121,19 @@ class PaymentService
                     'success' => false,
                     'message' => 'Order not found',
                 ];
+            }
+
+            if ($paymentMethod === 'campay') {
+                return app(\App\Services\PaymentGateways\CamPayHostedAttempt::class)->startOrder((int)$environmentId,(int)$order->id,$pinnedGatewayId);
+            }
+            if (Transaction::withoutGlobalScopes()->whereNull('deleted_at')->where('order_id',$order->id)->where('payment_method','campay')->whereIn('status',['pending','processing'])->exists()) {
+                return ['success'=>false,'message'=>'Reconcile the pending CamPay payment before choosing another gateway.'];
+            }
+            if ($paymentMethod === 'flutterwave') {
+                return app(FlutterwaveSpaceCheckout::class)->start((int)$environmentId,(int)$order->id,$pinnedGatewayId);
+            }
+            if (FlutterwaveSpaceCheckout::hasOpenAttempt((int)$order->id)) {
+                return ['success'=>false,'message'=>'Reconcile the pending Flutterwave payment before choosing another gateway.'];
             }
 
             $tierTerms = null;
@@ -458,6 +472,19 @@ class PaymentService
                 'success' => false,
                 'message' => 'Order is already paid',
             ];
+        }
+
+        if (($paymentData['payment_method'] ?? null) === 'campay') {
+            return app(\App\Services\PaymentGateways\CamPayHostedAttempt::class)->startOrder((int)session('current_environment_id'),(int)$order->id);
+        }
+        if (Transaction::withoutGlobalScopes()->whereNull('deleted_at')->where('order_id',$order->id)->where('payment_method','campay')->whereIn('status',['pending','processing'])->exists()) {
+            return ['success'=>false,'message'=>'Reconcile the pending CamPay payment before choosing another gateway.'];
+        }
+        if (($paymentData['payment_method'] ?? null) === 'flutterwave') {
+            return app(FlutterwaveSpaceCheckout::class)->start((int)session('current_environment_id'),(int)$order->id);
+        }
+        if (FlutterwaveSpaceCheckout::hasOpenAttempt((int)$order->id)) {
+            return ['success'=>false,'message'=>'Reconcile the pending Flutterwave payment before choosing another gateway.'];
         }
 
         // Validate payment method
@@ -935,6 +962,13 @@ class PaymentService
                 'success' => false,
                 'message' => 'Transaction not found',
             ];
+        }
+
+        // Flutterwave's local state is updated only by a verified provider callback or reconciliation.
+        // A deleted credential must never take the legacy optimistic verification path.
+        if (in_array($transaction->payment_method,['flutterwave','campay'],true)) {
+            $paid = $transaction->status === Transaction::STATUS_COMPLETED && $transaction->verified_at !== null;
+            return ['success'=>$paid,'verified'=>$paid,'status'=>$paid ? 'completed' : 'pending','transaction_id'=>$transaction->transaction_id];
         }
 
         // The legacy gateway verification contract does not require an
