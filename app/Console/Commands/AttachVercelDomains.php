@@ -31,7 +31,7 @@ class AttachVercelDomains extends Command
             }
             $changes = ['attempts' => min(65535, $row->attempts + 1), 'lease_token' => null, 'lease_until' => null, 'updated_at' => now()];
             try {
-                [$status, $records] = AttachmentHostname::belongsToAnotherSpace($row->hostname, (int) $row->environment_id)
+                [$status, $records] = ! AttachmentHostname::accepts($row->hostname) || AttachmentHostname::belongsToAnotherSpace($row->hostname, (int) $row->environment_id)
                     ? ['conflict', []] : $client->reconcile($row->hostname);
                 $changes += ['status' => $status, 'dns_records' => json_encode($records, JSON_THROW_ON_ERROR)];
             } catch (Throwable $e) {

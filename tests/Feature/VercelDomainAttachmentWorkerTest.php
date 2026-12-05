@@ -84,4 +84,33 @@ class VercelDomainAttachmentWorkerTest extends TestCase
         Http::assertSentCount(2);
         Http::assertNotSent(fn (Request $r) => $r->method() !== 'GET');
     }
+    public function test_worker_skips_lease_and_recovers_lost_write_on_next_due_run(): void
+    {
+        $schema = \Illuminate\Support\Facades\Schema::class;
+        $db = \Illuminate\Support\Facades\DB::class;
+        $schema::create('environments', function ($t) {
+            $t->id();
+            $t->string('primary_domain')->nullable();
+            $t->json('additional_domains')->nullable();
+            $t->softDeletes();
+        });
+        (require database_path('migrations/2026_12_06_001000_create_domain_attachment_requests.php'))->up();
+        $db::table('environments')->insert(['id' => 1]);
+        $q = $db::table('domain_attachment_requests');
+        $q->insert(['hostname' => $this->host, 'environment_id' => 1, 'lease_until' => now()->addMinutes(2)]);
+        Http::fakeSequence()->push([], 404)->push([], 503)->push($this->domain())->push(['misconfigured' => false]);
+        $this->artisan('domains:attach-vercel')->assertSuccessful();
+        Http::assertNothingSent();
+        $q->update(['lease_until' => now()->subMinute()]);
+        $this->artisan('domains:attach-vercel')->assertSuccessful();
+        $this->assertSame('pending', $db::table('domain_attachment_requests')->first()->status);
+        $this->assertNull($db::table('domain_attachment_requests')->first()->lease_token);
+        $this->artisan('domains:attach-vercel')->assertSuccessful();
+        Http::assertSentCount(2);
+        $q->update(['next_attempt_at' => now()->subMinute()]);
+        $this->artisan('domains:attach-vercel')->assertSuccessful();
+        $this->assertSame('attached', $db::table('domain_attachment_requests')->first()->status);
+        Http::assertSentCount(4);
+        $this->assertCount(1, Http::recorded(fn (Request $r) => $r->method() === 'POST'));
+    }
 }
