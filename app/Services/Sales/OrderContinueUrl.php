@@ -35,7 +35,7 @@ class OrderContinueUrl
         }
 
         $gateway = $order->salesFormSubmission?->salesForm?->settings['payment_gateway_code'] ?? null;
-        if (is_string($gateway) && $gateway !== '' && ($gateway !== FlutterwaveSpaceCheckout::CODE || $order->currency === 'XAF')) {
+        if (is_string($gateway) && $gateway !== '' && (!in_array($gateway,[FlutterwaveSpaceCheckout::CODE,'campay'],true) || $order->currency === 'XAF')) {
             $query['payment_gateway'] = $gateway;
         }
 

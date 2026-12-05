@@ -23,7 +23,7 @@ final class FlutterwaveSpaceCheckout
         return response()->json([
             'success' => false,
             'code' => 'payment_gateway_currency_unsupported',
-            'message' => 'Flutterwave requires native XAF pricing. A displayed currency estimate does not change the order currency.',
+            'message' => 'This payment method requires native XAF pricing. A displayed currency estimate does not change the order currency.',
         ], 422);
     }
 

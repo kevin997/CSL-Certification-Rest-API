@@ -21,7 +21,7 @@ class VerifyPendingPayments extends Command
         $transactions = Transaction::withoutGlobalScopes()
             ->where('status', Transaction::STATUS_PENDING)
             ->where('created_at', '>=', now()->subDays(7))
-            ->whereHas('paymentGatewaySetting', fn ($query) => $query->whereIn('code', ['paypal', 'taramoney', 'flutterwave']))
+            ->whereHas('paymentGatewaySetting', fn ($query) => $query->whereIn('code', ['paypal', 'taramoney', 'flutterwave', 'campay']))
             ->with('paymentGatewaySetting')
             ->orderByDesc('created_at')
             ->limit(200)
@@ -41,7 +41,7 @@ class VerifyPendingPayments extends Command
             // that always returns 'completed' — trusting it would reintroduce the
             // fail-open bug, so Lygos and all others are SKIPPED here (their webhooks
             // settle them).
-            if (! in_array($code, ['paypal', 'taramoney', 'flutterwave'], true)
+            if (! in_array($code, ['paypal', 'taramoney', 'flutterwave', 'campay'], true)
                 || ($code === 'paypal' && $transaction->created_at->lt(now()->subDay()))) {
                 Log::info('[VerifyPendingPayments] Skipping gateway without a trusted status API', [
                     'gateway' => $code,
@@ -59,6 +59,12 @@ class VerifyPendingPayments extends Command
                 continue;
             }
 
+            if ($code === 'campay') {
+                DB::table('transactions')->where('id',$transaction->id)->update(['last_verification_attempt_at'=>now()]);
+                try { app(\App\Services\PaymentGateways\CamPayHostedAttempt::class)->reconcile((int)$transaction->environment_id,(int)$transaction->id); }
+                catch (Throwable) { Log::warning('CamPay reconciliation pending',['transaction_id'=>$transaction->id]); }
+                continue;
+            }
             if ($code === 'flutterwave') {
                 DB::table('transactions')->where('id', $transaction->id)->update(['last_verification_attempt_at' => now()]);
                 try {

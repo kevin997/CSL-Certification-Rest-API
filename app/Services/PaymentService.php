@@ -123,6 +123,12 @@ class PaymentService
                 ];
             }
 
+            if ($paymentMethod === 'campay') {
+                return app(\App\Services\PaymentGateways\CamPayHostedAttempt::class)->startOrder((int)$environmentId,(int)$order->id,$pinnedGatewayId);
+            }
+            if (Transaction::withoutGlobalScopes()->whereNull('deleted_at')->where('order_id',$order->id)->where('payment_method','campay')->whereIn('status',['pending','processing'])->exists()) {
+                return ['success'=>false,'message'=>'Reconcile the pending CamPay payment before choosing another gateway.'];
+            }
             if ($paymentMethod === 'flutterwave') {
                 return app(FlutterwaveSpaceCheckout::class)->start((int)$environmentId,(int)$order->id,$pinnedGatewayId);
             }
@@ -468,6 +474,12 @@ class PaymentService
             ];
         }
 
+        if (($paymentData['payment_method'] ?? null) === 'campay') {
+            return app(\App\Services\PaymentGateways\CamPayHostedAttempt::class)->startOrder((int)session('current_environment_id'),(int)$order->id);
+        }
+        if (Transaction::withoutGlobalScopes()->whereNull('deleted_at')->where('order_id',$order->id)->where('payment_method','campay')->whereIn('status',['pending','processing'])->exists()) {
+            return ['success'=>false,'message'=>'Reconcile the pending CamPay payment before choosing another gateway.'];
+        }
         if (($paymentData['payment_method'] ?? null) === 'flutterwave') {
             return app(FlutterwaveSpaceCheckout::class)->start((int)session('current_environment_id'),(int)$order->id);
         }
@@ -954,7 +966,7 @@ class PaymentService
 
         // Flutterwave's local state is updated only by a verified provider callback or reconciliation.
         // A deleted credential must never take the legacy optimistic verification path.
-        if ($transaction->payment_method === 'flutterwave') {
+        if (in_array($transaction->payment_method,['flutterwave','campay'],true)) {
             $paid = $transaction->status === Transaction::STATUS_COMPLETED && $transaction->verified_at !== null;
             return ['success'=>$paid,'verified'=>$paid,'status'=>$paid ? 'completed' : 'pending','transaction_id'=>$transaction->transaction_id];
         }

@@ -166,7 +166,7 @@ class SalesFormSubmissionController extends Controller
             ], 400);
         }
 
-        if (($form->settings['payment_gateway_code'] ?? null) === FlutterwaveSpaceCheckout::CODE
+        if (in_array(($form->settings['payment_gateway_code'] ?? null),[FlutterwaveSpaceCheckout::CODE,'campay'],true)
             && ! $products->every(fn ($product) => $product->currency === 'XAF')) {
             return FlutterwaveSpaceCheckout::unsupportedCurrency();
         }

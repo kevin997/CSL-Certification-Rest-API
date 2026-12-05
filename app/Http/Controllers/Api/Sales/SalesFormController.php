@@ -541,7 +541,7 @@ class SalesFormController extends Controller
 
         $validator->after(function ($validator) use ($request, $form): void {
             $settings = $request->has('settings') ? $request->input('settings') : $form?->settings;
-            if ($validator->errors()->isNotEmpty() || ($settings['payment_gateway_code'] ?? null) !== FlutterwaveSpaceCheckout::CODE) {
+            if ($validator->errors()->isNotEmpty() || !in_array(($settings['payment_gateway_code'] ?? null),[FlutterwaveSpaceCheckout::CODE,'campay'],true)) {
                 return;
             }
 
@@ -552,7 +552,7 @@ class SalesFormController extends Controller
             $expectedCount = $request->has('product_ids') ? count(array_unique($request->input('product_ids') ?? [])) : $products?->count();
             if (! $products || $products->isEmpty() || $products->count() !== $expectedCount
                 || ! $products->every(fn ($product) => $product->currency === 'XAF')) {
-                $validator->errors()->add('settings.payment_gateway_code', 'Flutterwave requires at least one attached product and native XAF pricing on every attached product.');
+                $validator->errors()->add('settings.payment_gateway_code', 'This gateway requires at least one attached product and native XAF pricing on every attached product.');
             }
         });
 

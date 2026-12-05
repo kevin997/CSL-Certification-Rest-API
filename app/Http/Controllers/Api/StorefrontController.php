@@ -1573,7 +1573,7 @@ class StorefrontController extends Controller
 
     private function gatewaySupportsCheckout(Request $request, Environment $environment, PaymentGatewaySetting $gateway): bool
     {
-        return $gateway->code !== FlutterwaveSpaceCheckout::CODE
+        return !in_array($gateway->code,[FlutterwaveSpaceCheckout::CODE,'campay'],true)
             || ($request->query('currency') === 'XAF' && $gateway->mode === 'live'
                 && (int) $gateway->environment_id === (int) $environment->id
                 && $environment->is_active && ! $environment->is_demo && $environment->isDomainLive());
@@ -1610,7 +1610,7 @@ class StorefrontController extends Controller
             'transaction_fee_percentage' => $gateway->transaction_fee_percentage,
             'transaction_fee_fixed' => $gateway->transaction_fee_fixed,
             'sort_order' => $gateway->sort_order,
-            ...($gateway->code === FlutterwaveSpaceCheckout::CODE ? ['supported_currencies' => ['XAF']] : []),
+            ...(in_array($gateway->code,[FlutterwaveSpaceCheckout::CODE,'campay'],true) ? ['supported_currencies' => ['XAF']] : []),
         ];
     }
 
@@ -1756,7 +1756,7 @@ class StorefrontController extends Controller
                 }
 
                 $gatewayCode = $gatewaySettings->code;
-                if ($gatewayCode === FlutterwaveSpaceCheckout::CODE && ! collect($orderItems)->every(
+                if (in_array($gatewayCode,[FlutterwaveSpaceCheckout::CODE,'campay'],true) && ! collect($orderItems)->every(
                     fn ($item) => $item['product']->currency === 'XAF'
                 )) {
                     DB::rollBack();
@@ -2416,7 +2416,7 @@ class StorefrontController extends Controller
                 ], 400);
             }
 
-            if ($paymentGatewaySetting->code === FlutterwaveSpaceCheckout::CODE && $order->currency !== 'XAF') {
+            if (in_array($paymentGatewaySetting->code,[FlutterwaveSpaceCheckout::CODE,'campay'],true) && $order->currency !== 'XAF') {
                 return FlutterwaveSpaceCheckout::unsupportedCurrency();
             }
 
