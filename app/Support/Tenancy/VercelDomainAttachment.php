@@ -7,6 +7,8 @@ use RuntimeException;
 
 final class VercelDomainAttachment
 {
+    public function __construct(private readonly DomainOwnershipDns $dns = new DomainOwnershipDns) {}
+
     public function ready(): bool
     {
         return (new VercelDomainPreflight)->canRead((string) config('managed_dns.vercel_token'))
@@ -15,7 +17,7 @@ final class VercelDomainAttachment
     }
 
     /** Provider attachment only. Never sets tenant aliases, DNS or TLS state. */
-    public function reconcile(string $host): array
+    public function reconcile(string $host, bool $allowVerification = true): array
     {
         if (! $this->ready()) {
             return ['pending', []];
@@ -30,7 +32,7 @@ final class VercelDomainAttachment
         $url = "$root/v9/projects/$project/domains/$host";
         $read = fn () => $client->get($url, $scope);
         $response = $read();
-        if ($response->notFound()) {
+        if ($response->notFound() && $allowVerification) {
             $write = $client->post("$root/v10/projects/$project/domains?".http_build_query($scope), ['name' => $host]);
             if (! $write->successful() && $write->status() !== 409) {
                 throw new RuntimeException('Attachment unavailable');
@@ -62,6 +64,13 @@ final class VercelDomainAttachment
                 $records[] = ['type' => 'TXT', 'name' => $name, 'value' => $value];
             }
         }
+        if (($domain['verified'] ?? null) !== true && $allowVerification && $records
+            && collect($records)->contains(fn ($record) => $this->dns->hasTxt($record['name'], $record['value']))) {
+            $verify = $client->post("$url/verify?".http_build_query($scope));
+            if ($verify->successful()) {
+                return $this->reconcile($host, false);
+            }
+        }
         $config = $client->get("$root/v6/domains/$host/config", $scope + ['projectIdOrName' => $project]);
         if (! $config->ok()) {
             if ($records) {
@@ -83,6 +92,12 @@ final class VercelDomainAttachment
                     $records[] = ['type' => $isApex ? 'A' : 'CNAME', 'name' => $host, 'value' => $value];
                 }
             }
+        }
+        $cnames = array_unique(array_map(fn ($record) => strtolower(rtrim($record['value'], '.')),
+            array_filter($records, fn ($record) => $record['type'] === 'CNAME')));
+        if (count($cnames) > 1) {
+            return [($domain['verified'] ?? null) === true ? 'awaiting_dns' : 'awaiting_verification',
+                array_values(array_filter($records, fn ($record) => $record['type'] !== 'CNAME'))];
         }
         return [($domain['verified'] ?? null) !== true ? 'awaiting_verification'
             : ($config->json('misconfigured') === false ? 'attached' : 'awaiting_dns'), $records];
