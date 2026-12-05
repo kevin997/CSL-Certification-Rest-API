@@ -93,6 +93,25 @@ final class OlkooPayLiveCheckoutTest extends TestCase
         $this->assertDatabaseCount('transactions', 0);
     }
 
+    public function test_pause_preserves_existing_provider_claim_but_allows_new_tara_orders(): void
+    {
+        foreach ([Order::TYPE_STOREFRONT, Order::TYPE_SALES_FORM] as $type) {
+            [$pending, , $fresh] = $this->orders();
+            $pending->type = $type;
+            $pending->save();
+            $fresh->type = $type;
+            $fresh->save();
+            $this->assertTrue(CheckoutRailClaim::claim($pending, 'olkoo_pay'));
+            config(['olkoo-pay-live.checkout_enabled' => false, 'olkoo-pay-live.business_id' => null]);
+            $this->assertFalse(CheckoutRailClaim::claim($pending, 'taramoney'));
+            $this->assertFalse(CheckoutRailClaim::claim($pending, 'olkoo_pay'));
+            $this->assertTrue(CheckoutRailClaim::claim($fresh, 'taramoney'));
+            $this->assertDatabaseHas('olkoo_checkout_rail_claims', [
+                'order_id' => $pending->id, 'gateway_code' => 'olkoo_pay',
+            ]);
+        }
+    }
+
     private function orders(): array
     {
         $environment = Environment::factory()->create();
