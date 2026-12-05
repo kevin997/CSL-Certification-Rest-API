@@ -94,12 +94,12 @@ class CentralizedGatewayEnvironmentTest extends TestCase
         $this->assertNull($this->service->getCentralizedEnvironmentId());
     }
 
-    public function test_a_centralized_tenant_routes_to_the_centralized_environment(): void
+    public function test_a_previously_centralized_tenant_uses_its_own_environment_for_new_payments(): void
     {
         $centralized = $this->centralizedEnvironment();
         $tenant = $this->tenantUsingCentralizedGateways();
 
-        $this->assertSame($centralized->id, $this->service->getEffectiveEnvironmentId($tenant->id));
+        $this->assertSame($tenant->id, $this->service->getEffectiveEnvironmentId($tenant->id));
     }
 
     public function test_a_non_centralized_tenant_keeps_its_own_environment(): void
@@ -208,7 +208,7 @@ class CentralizedGatewayEnvironmentTest extends TestCase
         $this->service->setCentralizedEnvironment($inactive->id);
     }
 
-    public function test_switching_provider_reroutes_existing_borrowers(): void
+    public function test_switching_legacy_provider_does_not_change_new_payment_routing(): void
     {
         $this->centralizedEnvironment();
         $tenant = $this->tenantUsingCentralizedGateways();
@@ -216,6 +216,6 @@ class CentralizedGatewayEnvironmentTest extends TestCase
 
         $this->service->setCentralizedEnvironment($newProvider->id);
 
-        $this->assertSame($newProvider->id, $this->service->getEffectiveEnvironmentId($tenant->id));
+        $this->assertSame($tenant->id, $this->service->getEffectiveEnvironmentId($tenant->id));
     }
 }
