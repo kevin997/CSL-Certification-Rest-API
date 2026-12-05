@@ -42,6 +42,11 @@ final class CourseProductPlanController extends Controller
             'interval' => 'required|in:monthly,yearly', 'interval_count' => 'required|integer|min:1|max:36', 'recommended' => 'sometimes|boolean', 'active' => 'required|boolean',
         ]);
 
+        if (! config('subscription-checkout.signed_in_tiers')) {
+            // Instructors may prepare plans without publishing or replacing their existing checkout.
+            $input['active'] = false;
+        }
+
         return DB::transaction(function () use ($request, $productId, $planId, $input) {
             $product = $this->owned($request, $productId)->lockForUpdate()->firstOrFail();
             abort_unless($product->currency === $input['currency'], 422, 'Plan currency must match product currency.');

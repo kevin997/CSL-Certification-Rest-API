@@ -10,6 +10,7 @@ use App\Models\Order;
 use App\Models\SalesForm;
 use App\Models\User;
 use App\Services\Subscriptions\PlanCheckoutGate;
+use App\Services\Learner\SubscriptionContentGuard;
 use App\Services\Subscriptions\SalesFormTierIntent;
 use App\Services\Subscriptions\SubscriptionTierQuote;
 use App\Support\Tenancy\EnvironmentContext;
@@ -31,6 +32,10 @@ final class CourseProductPlansTest extends TestCase
         session(['current_environment_id' => $space->id]);
         $p = DB::table('products')->insertGetId(['environment_id' => $space->id, 'created_by' => $user->id, 'name' => 'Class',
             'slug' => 'class', 'price' => 14, 'currency' => 'USD', 'status' => 'active', 'is_subscription' => true]);
+        $template = DB::table('templates')->insertGetId(['environment_id'=>$space->id,'created_by'=>$user->id,'title'=>'Draft plan fixture']);
+        $course = DB::table('courses')->insertGetId(['environment_id'=>$space->id,'template_id'=>$template,'created_by'=>$user->id,'title'=>'Fixture course']);
+        DB::table('product_courses')->insert(['product_id'=>$p,'course_id'=>$course]);
+        $guard = app(SubscriptionContentGuard::class);
         $data = ['name' => 'Pro', 'price' => '10.50', 'currency' => 'USD', 'features' => ['Coaching'], 'recommended' => true, 'interval' => 'monthly', 'interval_count' => 1, 'active' => true];
         $r = Request::create('/', 'POST', $data);
         $r->setUserResolver(fn () => $user);
@@ -41,10 +46,23 @@ final class CourseProductPlansTest extends TestCase
         $created = $controller->save($r, $p)->getData(true)['data'];
         $this->assertSame('10.50', $created['price']);
         $this->assertSame(['Coaching'], $created['features']);
+        $this->assertFalse($created['active']);
+        $this->assertFalse($guard->protected($space->id, $template, $course));
+        $this->assertSame([], $controller->catalog($r, $space->id, $p)->getData(true)['data']['plans']);
+        $this->assertSame($created['id'], $controller->index($r, $p)->getData(true)['data']['plans'][0]['id']);
+        $this->assertNull(PlanCheckoutGate::previewOnly($r, $space->id, [$p]));
+        $r->merge(['subscription_plan_id' => $created['id']]);
+        $this->assertSame(409, PlanCheckoutGate::previewOnly($r, $space->id, [$p])->getStatusCode());
+        $r->request->remove('subscription_plan_id');
+        // Simulate a future live activation only inside this disposable fixture.
+        config(['subscription-checkout.signed_in_tiers' => true]);
+        $controller->save($r, $p, $created['id']);
+        config(['subscription-checkout.signed_in_tiers' => false]);
         $this->assertSame(409, PlanCheckoutGate::previewOnly($r, $space->id, [$p])->getStatusCode());
         $catalog = $controller->catalog($r, $space->id, $p)->getData(true)['data'];
         $this->assertFalse($catalog['checkout_enabled']);
         $this->assertSame($created['id'], $catalog['plans'][0]['id']);
+        $this->assertTrue($guard->protected($space->id, $template, $course));
         $terms = CourseProductPlan::findOrFail($created['id'])->termsSnapshot();
         $this->assertSame('10.50', $terms['price']);
         $this->assertSame($p, $terms['product_id']);
@@ -70,7 +88,7 @@ final class CourseProductPlansTest extends TestCase
         }
 
         $this->assertDatabaseCount('orders', 0);
-        DB::transaction(function () use ($intents, $space, $learner, $intentId, $form) {
+        DB::transaction(function () use ($intents, $space, $learner, $intentId, $form, $p, $created) {
             $locked = $intents->lockForCheckout($intentId, $space->id, $learner->id);
             $order = Order::withoutGlobalScopes()->create([
                 'environment_id' => $space->id, 'user_id' => $learner->id, 'order_number' => 'ORD-SYNTHETIC-FORM',
@@ -78,6 +96,8 @@ final class CourseProductPlansTest extends TestCase
                 'currency' => 'USD', 'billing_email' => $learner->email, 'billing_name' => $learner->name,
             ]);
             $intents->consumeForOrder($locked, $order);
+            DB::table('order_items')->insert(['order_id' => $order->id, 'product_id' => $p, 'quantity' => 1,
+                'price' => '10.50', 'total' => '10.50', 'course_product_plan_id' => $created['id']]);
             $this->assertDatabaseHas('sales_form_submissions', ['sales_form_id' => $form->id, 'id' => $order->sales_form_submission_id]);
             $this->assertDatabaseHas('sales_form_tier_intents', ['id' => $intentId, 'order_id' => $order->id, 'encrypted_answers' => null]);
         });
@@ -97,6 +117,7 @@ final class CourseProductPlansTest extends TestCase
         $r->merge(['active' => false]);
         $controller->save($r, $p, $created['id']);
         $this->assertSame([], $controller->catalog($r, $space->id, $p)->getData(true)['data']['plans']);
+        $this->assertTrue($guard->protected($space->id, $template, $course));
         $this->assertSame(409, PlanCheckoutGate::previewOnly($r, $space->id, [$p])->getStatusCode());
         $this->expectException(NotFoundHttpException::class);
         $controller->catalog($r, $space->id + 100, $p);

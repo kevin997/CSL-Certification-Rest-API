@@ -16,7 +16,11 @@ final class SubscriptionContentGuard
             ->where(function ($q) use ($space) {
                 $q->whereExists(fn ($s) => $s->selectRaw('1')->from('product_courses as pc')
                     ->join('products as p', 'p.id', '=', 'pc.product_id')->join('course_product_plans as cp', 'cp.product_id', '=', 'p.id')
-                    ->whereColumn('pc.course_id', 'c.id')->where('p.environment_id', $space))
+                    ->whereColumn('pc.course_id', 'c.id')->where('p.environment_id', $space)
+                    ->where(function ($plans) {
+                        $plans->where('cp.active', true)->orWhereExists(fn ($items) => $items
+                            ->selectRaw('1')->from('order_items as oi')->whereColumn('oi.course_product_plan_id', 'cp.id'));
+                    }))
                     ->orWhereExists(fn ($s) => $s->selectRaw('1')->from('paid_course_periods as pp')->whereColumn('pp.course_id', 'c.id'));
             })->exists();
     }
