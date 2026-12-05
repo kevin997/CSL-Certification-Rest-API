@@ -57,7 +57,7 @@ class CentralizedWebhookTest extends TestCase
         // Webhooks carry no session; the URL carries the tenant id.
         session()->forget('current_environment_id');
 
-        $resolved = app(PaymentGatewayResolver::class)->forCode('taramoney', $tenant->id);
+        $resolved = app(PaymentGatewayResolver::class)->forWebhook('taramoney', $tenant->id, []);
 
         $this->assertNotNull($resolved);
         $this->assertSame($tenantGateway->id, $resolved->id, 'must not fall through to the platform gateway');

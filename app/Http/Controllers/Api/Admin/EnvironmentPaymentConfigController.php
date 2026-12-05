@@ -103,6 +103,13 @@ class EnvironmentPaymentConfigController extends Controller
             ], 422);
         }
 
+        if ($request->boolean('use_centralized_gateways')) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Spaces must connect their own payment provider accounts.',
+            ], 422);
+        }
+
         $config = EnvironmentPaymentConfig::where('environment_id', $environmentId)->first();
 
         if (! $config) {
@@ -149,52 +156,14 @@ class EnvironmentPaymentConfigController extends Controller
      */
     public function toggle(Request $request, int $environmentId): JsonResponse
     {
-        // Ensure user is super admin
         if (! $request->user() || $request->user()->role->value !== 'super_admin') {
             return response()->json(['message' => 'Unauthorized'], 403);
         }
 
-        $environment = Environment::find($environmentId);
-
-        if (! $environment) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Environment not found',
-            ], 404);
-        }
-
-        $config = EnvironmentPaymentConfig::where('environment_id', $environmentId)->first();
-
-        if (! $config) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Payment config not found for this environment',
-            ], 404);
-        }
-
-        $paymentConfigService = app(EnvironmentPaymentConfigService::class);
-
-        // The provider owns the shared gateways; borrowing from itself would be
-        // a no-op that reads as a working toggle.
-        if (! $config->use_centralized_gateways && $paymentConfigService->isCentralizedEnvironment($environmentId)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'This environment provides the centralized payment gateways and cannot use them itself.',
-            ], 422);
-        }
-
-        // Toggle the value
-        $config->use_centralized_gateways = ! $config->use_centralized_gateways;
-        $config->save();
-
-        // Written directly, so the service's cached copy must be dropped here.
-        $paymentConfigService->invalidateCache($environmentId);
-
         return response()->json([
-            'success' => true,
-            'message' => 'Centralized gateways '.($config->use_centralized_gateways ? 'enabled' : 'disabled'),
-            'data' => $config,
-        ]);
+            'success' => false,
+            'message' => 'Spaces must connect their own payment provider accounts.',
+        ], 410);
     }
 
     /**

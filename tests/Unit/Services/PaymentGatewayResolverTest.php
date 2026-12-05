@@ -50,15 +50,14 @@ class PaymentGatewayResolverTest extends TestCase
         return [$provider, $tenant];
     }
 
-    public function test_it_finds_the_providers_gateway_for_a_centralized_tenant(): void
+    public function test_it_refuses_the_providers_gateway_despite_a_stored_centralized_flag(): void
     {
         [$provider, $tenant] = $this->centralizedPair();
         $gateway = $this->gatewayFor($provider);
 
         $found = $this->resolver->forId($gateway->id, $tenant->id);
 
-        $this->assertNotNull($found);
-        $this->assertSame($gateway->id, $found->id);
+        $this->assertNull($found);
     }
 
     /**
@@ -69,7 +68,8 @@ class PaymentGatewayResolverTest extends TestCase
     public function test_it_still_resolves_when_the_session_names_the_tenant(): void
     {
         [$provider, $tenant] = $this->centralizedPair();
-        $gateway = $this->gatewayFor($provider);
+        $this->gatewayFor($provider);
+        $gateway = $this->gatewayFor($tenant);
 
         session(['current_environment_id' => $tenant->id]);
 
@@ -81,7 +81,8 @@ class PaymentGatewayResolverTest extends TestCase
     public function test_it_resolves_with_no_session_at_all(): void
     {
         [$provider, $tenant] = $this->centralizedPair();
-        $gateway = $this->gatewayFor($provider);
+        $this->gatewayFor($provider);
+        $gateway = $this->gatewayFor($tenant);
 
         session()->forget('current_environment_id');
 
@@ -120,6 +121,6 @@ class PaymentGatewayResolverTest extends TestCase
     {
         [$provider, $tenant] = $this->centralizedPair();
 
-        $this->assertSame($provider->id, $this->resolver->effectiveEnvironmentId($tenant->id));
+        $this->assertSame($tenant->id, $this->resolver->effectiveEnvironmentId($tenant->id));
     }
 }

@@ -13,7 +13,7 @@ class PaymentServiceGatewayResolutionTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_a_centralized_tenant_resolves_the_providers_gateway_by_code_under_its_own_session(): void
+    public function test_new_payments_cannot_resolve_shared_credentials_despite_a_legacy_flag(): void
     {
         $provider = Environment::factory()->create(['is_active' => true, 'is_centralized_payment_provider' => true]);
         $tenant = Environment::factory()->create(['is_active' => true]);
@@ -40,7 +40,6 @@ class PaymentServiceGatewayResolutionTest extends TestCase
 
         $resolved = app(PaymentGatewayResolver::class)->forCode('taramoney', $tenant->id);
 
-        $this->assertNotNull($resolved, 'processGatewayPayment must find the gateway it is told to charge');
-        $this->assertSame($provider->id, $resolved->environment_id);
+        $this->assertNull($resolved);
     }
 }
