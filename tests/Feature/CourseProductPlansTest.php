@@ -48,6 +48,7 @@ final class CourseProductPlansTest extends TestCase
         $this->assertSame('10.50', $created['price']);
         $this->assertSame(['Coaching'], $created['features']);
         $this->assertFalse($created['active']);
+        $this->assertFalse($controller->catalog($r, $space->id, $p)->getData(true)['data']['requires_plan']);
         $this->assertFalse($guard->protected($space->id, $template, $course));
         $this->assertSame([], $controller->catalog($r, $space->id, $p)->getData(true)['data']['plans']);
         $this->assertSame($created['id'], $controller->index($r, $p)->getData(true)['data']['plans'][0]['id']);
@@ -131,6 +132,7 @@ final class CourseProductPlansTest extends TestCase
         $r->merge(['active' => false]);
         $controller->save($r, $p, $created['id']);
         $this->assertSame([], $controller->catalog($r, $space->id, $p)->getData(true)['data']['plans']);
+        $this->assertTrue($controller->catalog($r, $space->id, $p)->getData(true)['data']['requires_plan']);
         $this->assertTrue($guard->protected($space->id, $template, $course));
         $this->assertSame(409, PlanCheckoutGate::previewOnly($r, $space->id, [$p])->getStatusCode());
         $this->expectException(NotFoundHttpException::class);

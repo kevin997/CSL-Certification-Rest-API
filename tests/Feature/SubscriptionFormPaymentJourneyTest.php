@@ -29,9 +29,10 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         parent::tearDown();
     }
 
-    #[\PHPUnit\Framework\Attributes\TestWith([false])]
-    #[\PHPUnit\Framework\Attributes\TestWith([true])]
-    public function test_form_checkout_retries_use_one_payment_attempt(bool $loseResponse): void
+    #[\PHPUnit\Framework\Attributes\TestWith([false, false])]
+    #[\PHPUnit\Framework\Attributes\TestWith([true, false])]
+    #[\PHPUnit\Framework\Attributes\TestWith([false, true])]
+    public function test_checkout_retries_use_one_payment_attempt(bool $loseResponse, bool $classic): void
     {
         config(['subscription-checkout.signed_in_tiers'=>false]);
         $this->assertSame('sqlite', config('database.default'));
@@ -82,14 +83,20 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         $formFields = ['email'=>$u->email,'name'=>'Fixture Student','answers'=>['fixture'=>'Synthetic answer'], 'subscription_plan_id'=>$plan];
         $this->postJson($base.'/sales-forms/public/fixture-form/submit', $formFields)->assertConflict();
         config(['subscription-checkout.signed_in_tiers'=>true]);
-        $intent = $this->postJson($base.'/sales-forms/public/fixture-form/submit', $formFields)
-            ->assertCreated()->json('data.subscription_intent_id');
-        $this->assertIsString($intent);
+        $intent = null;
+        if ($classic) {
+            $this->getJson($base.'/storefront/'.$e->id.'/products/'.$product.'/subscription-plans')
+                ->assertOk()->assertJsonPath('data.checkout_enabled', true)->assertJsonPath('data.plans.0.id', $plan);
+        } else {
+            $intent = $this->postJson($base.'/sales-forms/public/fixture-form/submit', $formFields)
+                ->assertCreated()->json('data.subscription_intent_id');
+            $this->assertIsString($intent);
+        }
         $this->assertDatabaseCount('orders', 0);
 
         $body = ['email'=>$u->email,'name'=>'Fixture Student','products'=>[['id'=>$product,'quantity'=>1,'subscription_plan_id'=>$plan]],
             'payment_method'=>$gateway->id,'billing_address'=>'Fixture address','billing_city'=>'Douala','billing_state'=>'LT','billing_country'=>'CM',
-            'subscription_intent_id'=>$intent];
+            ...($classic ? [] : ['subscription_intent_id'=>$intent])];
         $checkout = $base.'/subscription-products/'.$e->id.'/subscribe';
         $paid = $this->postJson($checkout, $body);
         if ($loseResponse) {
@@ -103,7 +110,11 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         $this->postJson($checkout, $body)->assertConflict()->assertJsonPath('data.order_id', $orderId);
         $this->assertDatabaseCount('orders', 1);
         $o = Order::withoutGlobalScopes()->findOrFail($orderId);
-        $this->assertDatabaseHas('sales_form_submissions', ['id'=>$o->sales_form_submission_id,'sales_form_id'=>$form->id,'status'=>'pending']);
+        if ($classic) {
+            $this->assertDatabaseCount('sales_form_submissions', 0);
+        } else {
+            $this->assertDatabaseHas('sales_form_submissions', ['id'=>$o->sales_form_submission_id,'sales_form_id'=>$form->id,'status'=>'pending']);
+        }
         $this->assertDatabaseHas('order_items', ['order_id'=>$o->id,'course_product_plan_id'=>$plan,'total'=>1000]);
         $this->assertFalse((new PaidCoursePeriods)->allowsTemplate($e->id,$u->id,$template,$course));
 
@@ -134,7 +145,11 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         $postReceipt('evt_correct_amount', 1000)->assertOk()->assertJsonPath('status', 'duplicate');
         $this->assertDatabaseHas('transactions', ['id'=>$txn->id, 'gateway_transaction_id'=>'pi_fixture','status'=>'completed']);
         $this->assertDatabaseCount('paid_course_periods', 1);
-        $this->assertDatabaseHas('sales_form_submissions', ['id'=>$o->sales_form_submission_id,'status'=>'completed']);
+        if ($classic) {
+            $this->assertDatabaseCount('sales_form_submissions', 0);
+        } else {
+            $this->assertDatabaseHas('sales_form_submissions', ['id'=>$o->sales_form_submission_id,'status'=>'completed']);
+        }
         $this->assertTrue((new PaidCoursePeriods)->allowsTemplate($e->id,$u->id,$template,$course));
         $expires = DB::table('paid_course_periods')->where('course_id',$course)->value('ends_at');
         $this->travelTo(\Illuminate\Support\Carbon::parse($expires));
