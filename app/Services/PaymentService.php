@@ -89,7 +89,7 @@ class PaymentService
     /**
      * Create a payment for an order with environment-specific configuration
      */
-    public function createPayment(string $orderId, string $paymentMethod, array $paymentData = [], ?string $environment = null): array
+    public function createPayment(string $orderId, string $paymentMethod, array $paymentData = [], ?string $environment = null, ?int $pinnedGatewayId = null): array
     {
         Log::info("createPayment method called with orderId: $orderId, paymentMethod: $paymentMethod, environment: $environment");
 
@@ -121,12 +121,32 @@ class PaymentService
                 ];
             }
 
+            $tierTerms = null;
+            if ($order->type === Order::TYPE_SUBSCRIPTION_PRODUCT) {
+                $tier = DB::table('order_items')->where('order_id', $order->id)
+                    ->whereNotNull('course_product_plan_id')->first(['course_product_plan_terms']);
+                if ($tier !== null) {
+                    $tierTerms = json_decode($tier->course_product_plan_terms ?? '', true, flags: JSON_THROW_ON_ERROR);
+                }
+            }
+
+            if ($pinnedGatewayId !== null && (
+                $tierTerms === null || (int) $order->payment_method !== $pinnedGatewayId
+                || (int) $order->environment_id !== (int) $environmentId
+            )) {
+                return ['success' => false, 'code' => 'tier_gateway_mismatch'];
+            }
+
             // Check if a transaction already exists for this order
             $existingTransaction = Transaction::where('order_id', $order->id)
                 ->where('status', 'pending')
                 ->first();
 
             if ($existingTransaction) {
+                if ($tierTerms !== null) {
+                    return ['success' => false, 'code' => 'payment_status_unverified',
+                        'message' => 'Reconcile the existing subscription payment before retrying.'];
+                }
                 Log::info('Found existing transaction for order', [
                     'order_id' => $order->id,
                     'transaction_id' => $existingTransaction->transaction_id,
@@ -209,6 +229,12 @@ class PaymentService
                 $order
             );
 
+            if ($tierTerms !== null && ! \App\Services\Subscriptions\SubscriptionChargeTerms::matches(
+                $tierTerms, $transactionAmounts['total_amount'] ?? null, (string) $transaction->currency,
+            )) {
+                return ['success' => false, 'code' => 'tier_quote_mismatch', 'message' => 'The charge does not match the selected subscription plan.'];
+            }
+
             // Update transaction with extracted commission, tax information and total amount
             $transaction->update([
                 'fee_amount' => $transactionAmounts['fee_amount'], // Commission extracted from product price
@@ -238,7 +264,15 @@ class PaymentService
             ]);
 
             // Initialize the payment gateway with environment-specific settings
-            $gateway = $this->initializeGateway($paymentMethod, $environment);
+            if ($pinnedGatewayId !== null) {
+                $settings = app(PaymentGatewayResolver::class)->forId($pinnedGatewayId, (int) $order->environment_id);
+                $adapter = $settings?->status && $settings->code === $paymentMethod
+                    && (int) $settings->environment_id === (int) $order->environment_id
+                    ? $this->gatewayFactory->create($paymentMethod, $settings) : null;
+                $gateway = ['success' => $adapter !== null, 'gateway' => $adapter, 'settings' => $settings];
+            } else {
+                $gateway = $this->initializeGateway($paymentMethod, $environment);
+            }
             if (! $gateway['success']) {
                 Log::warning('Payment Gateway initialization failed', [
                     'success' => false,
@@ -398,6 +432,11 @@ class PaymentService
                 'success' => false,
                 'message' => 'Order not found',
             ];
+        }
+
+        if ($order->hasSubscriptionTier()) {
+            return ['success' => false, 'code' => 'payment_status_unverified',
+                'message' => 'Reconcile the existing subscription payment before retrying.'];
         }
 
         // Check if order is already paid
@@ -881,6 +920,14 @@ class PaymentService
                 'success' => false,
                 'message' => 'Transaction not found',
             ];
+        }
+
+        // The legacy gateway verification contract does not require an
+        // authenticated receipt or verify its amount and currency.
+        if (Order::withoutGlobalScopes()->where('environment_id', $transaction->environment_id)
+            ->whereKey($transaction->order_id)->first()?->hasSubscriptionTier()) {
+            return ['success' => false, 'code' => 'payment_status_unverified',
+                'message' => 'This subscription requires a verified provider receipt.'];
         }
 
         try {

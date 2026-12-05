@@ -149,12 +149,14 @@ class StripeGateway implements PaymentGatewayInterface
                 ];
             }
             
-            // Format amount properly (ensure it's an integer in cents)
-            $amountInCents = (int) round($transaction->total_amount * 100);
+            $isTier = $transaction->order?->hasSubscriptionTier() === true;
+            $gatewayAmount = $isTier
+                ? \App\Services\Subscriptions\StripeTierAmount::fromMajorUnits((string) $transaction->total_amount, (string) $transaction->currency)
+                : (int) round($transaction->total_amount * 100);
             
             // Prepare payment intent parameters
             $paymentIntentParams = [
-                'amount' => $amountInCents,
+                'amount' => $gatewayAmount,
                 'currency' => strtolower($transaction->currency),
                 'payment_method_types' => ['card'],
                 'metadata' => [
@@ -180,7 +182,11 @@ class StripeGateway implements PaymentGatewayInterface
             }
             
             // Create a PaymentIntent with proper error handling
-            $paymentIntent = $this->stripeClient->paymentIntents->create($paymentIntentParams);
+            $paymentIntent = $isTier
+                ? $this->stripeClient->paymentIntents->create($paymentIntentParams, [
+                    'idempotency_key' => 'kursa-tier-v1-'.$transaction->transaction_id,
+                ])
+                : $this->stripeClient->paymentIntents->create($paymentIntentParams);
             
             // Update transaction with payment intent ID
             $transaction->gateway_transaction_id = $paymentIntent->id;

@@ -65,15 +65,35 @@ class ProcessOrderItems implements ShouldQueue
         $wasAlreadyCompleted = $order->status === Order::STATUS_COMPLETED;
 
         if ($order->type === Order::TYPE_SUBSCRIPTION_PRODUCT) {
-            $subscriptionItems = DB::table('order_items')
-                ->where('order_id', $order->id)
-                ->where('is_subscription', true)
-                ->get();
+            DB::transaction(function () use ($order): void {
+                $locked = Order::withoutGlobalScopes()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+                if ($locked->type !== Order::TYPE_SUBSCRIPTION_PRODUCT || in_array($locked->status, [
+                    Order::STATUS_CANCELLED, Order::STATUS_FAILED, Order::STATUS_REFUNDED, Order::STATUS_PARTIALLY_REFUNDED,
+                ], true)) {
+                    return;
+                }
 
-            $this->processSubscriptionProductOrder($order, $subscriptionItems);
+                // Serialize renewals across different paid orders for the same buyer.
+                // This also protects the first purchase, before a subscription row exists.
+                if (DB::table('users')->where('id', $locked->user_id)->lockForUpdate()->first(['id']) === null) {
+                    throw new \RuntimeException('Subscription order has no buyer');
+                }
 
-            $order->status = Order::STATUS_COMPLETED;
-            $order->save();
+                $subscriptionItems = DB::table('order_items')->where('order_id', $locked->id)
+                    ->whereNull('deleted_at')->where('is_subscription', true)->orderBy('id')->lockForUpdate()->get();
+                $this->processSubscriptionProductOrder($locked, $subscriptionItems);
+                $locked->status = Order::STATUS_COMPLETED;
+                $locked->save();
+
+                if ($locked->sales_form_submission_id && ! Order::withoutGlobalScopes()
+                    ->where('sales_form_submission_id', $locked->sales_form_submission_id)
+                    ->where('status', '!=', Order::STATUS_COMPLETED)->exists()) {
+                    SalesFormSubmission::withoutGlobalScopes()->whereKey($locked->sales_form_submission_id)
+                        ->where('environment_id', $locked->environment_id)->where('user_id', $locked->user_id)
+                        ->where('status', SalesFormSubmission::STATUS_PENDING)
+                        ->update(['status' => SalesFormSubmission::STATUS_COMPLETED]);
+                }
+            }, 3);
 
             return;
         }
@@ -135,9 +155,7 @@ class ProcessOrderItems implements ShouldQueue
     private function processSubscriptionProductOrder(Order $order, $subscriptionItems): void
     {
         if ($subscriptionItems->isEmpty()) {
-            Log::warning("No subscription items found for subscription_product order {$order->id}");
-
-            return;
+            throw new \RuntimeException('Subscription order has no live subscription items');
         }
 
         foreach ($subscriptionItems as $item) {
@@ -145,18 +163,11 @@ class ProcessOrderItems implements ShouldQueue
                 continue;
             }
 
-            $product = Product::find($item->product_id);
+            $product = Product::withoutGlobalScopes()->whereKey($item->product_id)
+                ->where('environment_id', $order->environment_id)->whereNull('deleted_at')->first();
 
-            if (! $product) {
-                Log::warning("Product not found for subscription order item {$item->id}");
-
-                continue;
-            }
-
-            if (! $product->is_subscription) {
-                Log::warning("Non-subscription product in subscription_product order {$order->id}, item {$item->id}");
-
-                continue;
+            if (! $product || ! $product->is_subscription) {
+                throw new \RuntimeException('Invalid subscription order product');
             }
 
             $now = now();
@@ -164,8 +175,7 @@ class ProcessOrderItems implements ShouldQueue
             $existing = ProductSubscription::where('environment_id', $order->environment_id)
                 ->where('user_id', $order->user_id)
                 ->where('product_id', $product->id)
-                ->orderByDesc('id')
-                ->first();
+                ->lockForUpdate()->first();
 
             $isFirst = ! $existing;
 
@@ -175,11 +185,37 @@ class ProcessOrderItems implements ShouldQueue
             $interval = $product->subscription_interval ?? 'monthly';
             $count = (int) ($product->subscription_interval_count ?? 1);
 
-            $endsAt = $interval === 'yearly'
-                ? $baseStart->copy()->addYears($count)
-                : $baseStart->copy()->addMonths($count);
+            $receipt = null;
+            if (($item->course_product_plan_id ?? null) !== null || ($item->course_product_plan_terms ?? null) !== null) {
+                // Tier checkouts are single-product only. Never grant from an OrderCompleted event alone.
+                $terms = json_decode($item->course_product_plan_terms ?? '', true, flags: JSON_THROW_ON_ERROR);
+                if (($terms['version'] ?? null) !== 1 || (int) ($terms['plan_id'] ?? 0) !== (int) $item->course_product_plan_id
+                    || (int) ($terms['product_id'] ?? 0) !== (int) $product->id || $subscriptionItems->count() !== 1
+                    || (int) $item->quantity !== 1 || ($terms['currency'] ?? null) !== $order->currency
+                    || ! is_numeric($terms['price'] ?? null) || (float) $terms['price'] <= 0
+                    || bccomp((string) $terms['price'], (string) $item->total, 2) !== 0
+                    || bccomp((string) $terms['price'], (string) $order->total_amount, 2) !== 0
+                    || ! in_array($terms['interval'] ?? null, ['monthly', 'yearly'], true)
+                    || ! is_int($terms['interval_count'] ?? null) || ! in_array($terms['interval_count'], range(1, 36), true)) {
+                    throw new \RuntimeException('Invalid subscription plan snapshot');
+                }
+                $receipt = DB::table('transactions')->where('order_id', $order->id)->where('environment_id', $order->environment_id)
+                    ->where('status', 'completed')->whereNotNull('verified_at')->whereNotNull('paid_at')
+                    ->whereNull('refunded_at')->whereNull('deleted_at')->where('currency', $order->currency)
+                    ->where('total_amount', $order->total_amount)->whereNotNull('gateway_transaction_id')
+                    ->lockForUpdate()->first();
+                if (! $receipt) {
+                    throw new \RuntimeException('A matching verified payment is required for a course plan');
+                }
+                $interval = $terms['interval'];
+                $count = $terms['interval_count'];
+            }
 
-            $trialEndsAt = null;
+            $endsAt = $interval === 'yearly'
+                ? $baseStart->copy()->addYearsNoOverflow($count)
+                : $baseStart->copy()->addMonthsNoOverflow($count);
+
+            $trialEndsAt = $existing?->trial_ends_at;
             if ($isFirst) {
                 $trialDays = (int) ($product->trial_days ?? 0);
                 if ($trialDays > 0) {
@@ -187,7 +223,8 @@ class ProcessOrderItems implements ShouldQueue
                 }
             }
 
-            $subscription = ProductSubscription::create([
+            $subscription = $existing ?? new ProductSubscription;
+            $subscription->fill([
                 'environment_id' => $order->environment_id,
                 'user_id' => $order->user_id,
                 'product_id' => $product->id,
@@ -195,7 +232,30 @@ class ProcessOrderItems implements ShouldQueue
                 'starts_at' => $startsAt,
                 'ends_at' => $endsAt,
                 'trial_ends_at' => $trialEndsAt,
-            ]);
+                'paused_at' => null,
+                'canceled_at' => null,
+            ])->save();
+
+            if ($receipt !== null) {
+                $courseIds = DB::table('product_courses as pc')->join('courses as c', 'c.id', '=', 'pc.course_id')
+                    ->where('pc.product_id', $product->id)->where('c.environment_id', $order->environment_id)
+                    ->whereNull('c.deleted_at')->distinct()->pluck('c.id');
+                if ($courseIds->isEmpty()) {
+                    throw new \RuntimeException('Subscription plan has no eligible courses');
+                }
+                foreach ($courseIds as $courseId) {
+                    $identity = ['environment_id' => $order->environment_id, 'user_id' => $order->user_id, 'course_id' => $courseId];
+                    if (! DB::table('enrollments')->where($identity)->exists()) {
+                        DB::table('enrollments')->insert($identity + ['subscription_only' => true, 'status' => Enrollment::STATUS_ENROLLED,
+                            'enrolled_at' => $now, 'progress_percentage' => 0, 'created_at' => $now, 'updated_at' => $now]);
+                    }
+
+                    DB::table('paid_course_periods')->insert(['environment_id' => $order->environment_id,
+                        'user_id' => $order->user_id, 'course_id' => $courseId, 'transaction_id' => $receipt->id,
+                        'product_subscription_id' => $subscription->id, 'order_item_id' => $item->id,
+                        'starts_at' => $baseStart, 'ends_at' => $endsAt]);
+                }
+            }
 
             DB::table('order_items')
                 ->where('id', $item->id)
@@ -243,8 +303,8 @@ class ProcessOrderItems implements ShouldQueue
                     ->where('id', $enrollment->id)
                     ->whereNull('deleted_at')
                     ->whereIn('status', [Enrollment::STATUS_ENROLLED, Enrollment::STATUS_IN_PROGRESS, Enrollment::STATUS_COMPLETED])
-                    ->where('is_provisional', true)
-                    ->update(['is_provisional' => false, 'updated_at' => now()]);
+                    ->where(fn ($q) => $q->where('is_provisional', true)->orWhere('subscription_only', true))
+                    ->update(['is_provisional' => false, 'subscription_only' => false, 'updated_at' => now()]);
             }
         }
     }

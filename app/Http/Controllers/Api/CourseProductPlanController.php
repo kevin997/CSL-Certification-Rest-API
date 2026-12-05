@@ -1,0 +1,62 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Http\Middleware\EnsureAcademyStaff;
+use App\Models\CourseProductPlan;
+use App\Models\Product;
+use App\Support\Tenancy\EnvironmentResolver;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+
+final class CourseProductPlanController extends Controller
+{
+    public function catalog(Request $request, int $environmentId, int $productId)
+    {
+        $context = $request->attributes->get(EnvironmentResolver::REQUEST_ATTRIBUTE);
+        abort_unless($context?->environment?->isDomainLive() && (int) $context->environment->id === $environmentId, 404);
+        Product::query()->where('environment_id', $environmentId)->where('status', 'active')->where('is_subscription', true)->findOrFail($productId);
+
+        return response()->json(['data' => ['plans' => CourseProductPlan::where('product_id', $productId)->where('active', true)->orderBy('id')->get(), 'checkout_enabled' => false]])->header('Cache-Control', 'private, no-store');
+    }
+
+    private function owned(Request $request, int $productId)
+    {
+        return Product::query()->where('environment_id', $request->attributes->get(EnsureAcademyStaff::ACADEMY_ID))
+            ->where('created_by', $request->user()->id)->where('is_subscription', true)->whereKey($productId);
+    }
+
+    public function index(Request $request, int $productId)
+    {
+        $this->owned($request, $productId)->firstOrFail();
+
+        return response()->json(['data' => ['plans' => CourseProductPlan::where('product_id', $productId)->orderBy('id')->get(), 'checkout_enabled' => false]]);
+    }
+
+    public function save(Request $request, int $productId, ?int $planId = null)
+    {
+        $input = $request->validate([
+            'name' => 'required|string|max:100', 'description' => 'nullable|string|max:500', 'features' => 'sometimes|array|list|max:12', 'features.*' => 'required|string|max:160',
+            'price' => ['required', 'numeric', 'decimal:0,2', 'min:0.01', 'max:999999999999.99'], 'currency' => 'required|string|size:3|uppercase',
+            'interval' => 'required|in:monthly,yearly', 'interval_count' => 'required|integer|min:1|max:36', 'recommended' => 'sometimes|boolean', 'active' => 'required|boolean',
+        ]);
+
+        return DB::transaction(function () use ($request, $productId, $planId, $input) {
+            $product = $this->owned($request, $productId)->lockForUpdate()->firstOrFail();
+            abort_unless($product->currency === $input['currency'], 422, 'Plan currency must match product currency.');
+            $query = CourseProductPlan::where('product_id', $productId);
+            $plan = $planId ? (clone $query)->findOrFail($planId) : new CourseProductPlan;
+            if (! $planId) {
+                abort_if((clone $query)->count() >= 12, 422, 'Plan limit reached.');
+            }
+            if (! empty($input['recommended'])) {
+                (clone $query)->where('recommended', true)->update(['recommended' => false]);
+            }
+            $plan->product_id = $productId;
+            $plan->fill($input + ['features' => [], 'recommended' => false])->save();
+
+            return response()->json(['data' => $plan], $planId ? 200 : 201);
+        });
+    }
+}

@@ -91,6 +91,12 @@ class Order extends Model
     /**
      * Get the items in this order.
      */
+    public function hasSubscriptionTier(): bool
+    {
+        return $this->type === self::TYPE_SUBSCRIPTION_PRODUCT
+            && $this->items()->whereNotNull('course_product_plan_id')->exists();
+    }
+
     public function items(): HasMany
     {
         return $this->hasMany(OrderItem::class);
