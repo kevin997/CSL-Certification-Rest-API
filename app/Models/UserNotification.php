@@ -13,6 +13,7 @@ class UserNotification extends Model
      * @var array<int, string>
      */
     protected $fillable = [
+        'event_key',
         'environment_id',
         'user_id',
         'type',
