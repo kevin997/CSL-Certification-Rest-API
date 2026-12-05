@@ -205,12 +205,72 @@ class SubscriptionProductController extends Controller
             $subscription->setAttribute('latest_renewal_order', null);
         }
 
+        if (OrderItem::query()->where('subscription_id', $subscription->id)->whereNotNull('course_product_plan_id')->exists()) {
+            $subscription->setAttribute('tier_renewal', $this->tierRenewalQuote($request, $subscription));
+        }
+
         return response()->json([
             'success' => true,
             'data' => [
                 'subscription' => $subscription,
             ],
         ]);
+    }
+
+    /** Show only the immutable terms of the buyer's most recent settled paid period. */
+    private function tierRenewalQuote(Request $request, ProductSubscription $subscription): array
+    {
+        $space = (int) $subscription->environment_id;
+        $tenant = $request->attributes->get(\App\Support\Tenancy\EnvironmentResolver::REQUEST_ATTRIBUTE)?->environment;
+        abort_unless($tenant?->isDomainLive() && (int) $tenant->id === $space, 404);
+        $unavailable = ['state'=>'unavailable'];
+        if (! config('subscription-checkout.signed_in_tiers') || ! config('subscription-checkout.stripe_tier_renewals')
+            || in_array($subscription->status, ['paused', 'cancelled', 'canceled'], true)) {
+            return $unavailable;
+        }
+
+        $period = DB::table('paid_course_periods as pp')
+            ->join('order_items as i', 'i.id', '=', 'pp.order_item_id')
+            ->join('orders as o', 'o.id', '=', 'i.order_id')
+            ->join('transactions as t', 't.id', '=', 'pp.transaction_id')
+            ->where('pp.environment_id', $space)->where('pp.user_id', $subscription->user_id)
+            ->where('pp.product_subscription_id', $subscription->id)
+            ->where('i.subscription_id', $subscription->id)->where('i.product_id', $subscription->product_id)
+            ->where('o.environment_id', $space)->where('o.user_id', $subscription->user_id)
+            ->where('t.environment_id', $space)->whereColumn('t.order_id', 'o.id')
+            ->whereNull('o.deleted_at')->whereNull('i.deleted_at')->whereNull('t.deleted_at')
+            ->where('o.status', Order::STATUS_COMPLETED)->where('t.status', 'completed')
+            ->whereNotNull('t.verified_at')->whereNotNull('t.paid_at')->whereNull('t.refunded_at')
+            ->whereNotNull('i.course_product_plan_id')
+            ->orderByDesc('pp.ends_at')->orderByDesc('pp.order_item_id')
+            ->first(['pp.order_item_id', 'i.course_product_plan_terms', 'i.total', 'o.currency']);
+        if (! $period) {
+            return $unavailable;
+        }
+
+        $terms = json_decode($period->course_product_plan_terms ?? '', true);
+        if (! is_array($terms) || ! \App\Services\Subscriptions\SubscriptionChargeTerms::matches($terms, $period->total, $period->currency)) {
+            return $unavailable;
+        }
+        $attempt = DB::table('tier_renewal_reservations as r')->join('orders as o', 'o.id', '=', 'r.order_id')
+            ->where('r.product_subscription_id', $subscription->id)->where('r.previous_order_item_id', $period->order_item_id)
+            ->where('o.environment_id', $space)->where('o.user_id', $subscription->user_id)
+            ->whereNull('o.deleted_at')->whereIn('o.status', [Order::STATUS_PENDING, Order::STATUS_PROCESSING])
+            ->first(['o.id']);
+        if ($attempt) {
+            return ['state'=>'pending', 'order_id'=>(string) $attempt->id];
+        }
+
+        $gateways = app(PaymentGatewayResolver::class)->listFor($space)
+            ->filter(fn ($gateway) => $gateway->code === 'stripe' && (int) $gateway->environment_id === $space)
+            ->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+        if (! $gateways || ! app(\App\Services\Learner\SubscriptionContentEligibility::class)
+            ->supportsPlainTextCourseProduct($space, (int) $subscription->product_id)) {
+            return $unavailable;
+        }
+
+        return ['state'=>'available', 'previous_order_item_id'=>(int) $period->order_item_id, 'price'=>$terms['price'],
+            'currency'=>$terms['currency'], 'gateway_ids'=>$gateways];
     }
 
     public function subscribe(Request $request, string $environmentId): JsonResponse
