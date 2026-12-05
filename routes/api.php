@@ -1436,6 +1436,8 @@ Route::middleware(['auth:sanctum'])->prefix('admin')->group(function () {
 
 // Instructor API Endpoints for Earnings and Withdrawals
 Route::middleware(['auth:sanctum', 'environment.required', 'academy.staff'])->prefix('instructor')->group(function () {
+    Route::get('/domains', \App\Http\Controllers\Api\InstructorDomainsController::class);
+
     // Earnings Management
     Route::prefix('earnings')->group(function () {
         Route::get('/', [EarningsController::class, 'index']);
