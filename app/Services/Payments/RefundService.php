@@ -51,7 +51,7 @@ class RefundService
         // "Payment gateway settings not found for this transaction".
         $settings = $parent->payment_gateway_setting_id && $parent->environment_id
             ? app(PaymentGatewayResolver::class)
-                ->forId($parent->payment_gateway_setting_id, (int) $parent->environment_id)
+                ->forTransaction($parent)
             : null;
 
         if (! $settings) {

@@ -7,6 +7,7 @@ use App\Models\EnvironmentPaymentConfig;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Environment Payment Configuration Service
@@ -47,6 +48,12 @@ class EnvironmentPaymentConfigService
      */
     public function updateConfig(int $environmentId, array $data): EnvironmentPaymentConfig
     {
+        if (! empty($data['use_centralized_gateways'])) {
+            throw ValidationException::withMessages([
+                'use_centralized_gateways' => 'Spaces must connect their own payment provider accounts.',
+            ]);
+        }
+
         $config = EnvironmentPaymentConfig::where('environment_id', $environmentId)->first();
 
         if (! $config) {
@@ -71,31 +78,7 @@ class EnvironmentPaymentConfigService
      */
     public function enableCentralizedPayments(int $environmentId): bool
     {
-        try {
-            $config = EnvironmentPaymentConfig::where('environment_id', $environmentId)->first();
-
-            if (! $config) {
-                throw new \Exception("Payment config not found for environment ID: {$environmentId}");
-            }
-
-            $config->update(['use_centralized_gateways' => true]);
-
-            // Invalidate cache
-            $this->invalidateCache($environmentId);
-
-            Log::info('Centralized payments enabled', [
-                'environment_id' => $environmentId,
-            ]);
-
-            return true;
-        } catch (\Exception $e) {
-            Log::error('Failed to enable centralized payments', [
-                'environment_id' => $environmentId,
-                'error' => $e->getMessage(),
-            ]);
-
-            return false;
-        }
+        return false;
     }
 
     /**
@@ -250,13 +233,14 @@ class EnvironmentPaymentConfigService
         return $this->getCentralizedEnvironmentId() === $environmentId;
     }
 
-    /**
-     * Get the effective environment ID for payment/commission operations.
-     *
-     * Returns the centralized environment's ID when this environment has opted
-     * in to centralized gateways, otherwise the environment's own ID.
-     */
+    /** New payments always use the space's own gateway account. */
     public function getEffectiveEnvironmentId(int $environmentId): int
+    {
+        return $environmentId;
+    }
+
+    /** Resolve previously issued payments that used shared gateway credentials. */
+    public function getLegacyEffectiveEnvironmentId(int $environmentId): int
     {
         if (! $this->isCentralized($environmentId)) {
             return $environmentId;

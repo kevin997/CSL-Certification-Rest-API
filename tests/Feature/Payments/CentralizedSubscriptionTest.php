@@ -5,6 +5,7 @@ namespace Tests\Feature\Payments;
 use App\Models\Environment;
 use App\Models\EnvironmentPaymentConfig;
 use App\Models\PaymentGatewaySetting;
+use App\Models\Transaction;
 use App\Services\Payments\PaymentGatewayResolver;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -37,7 +38,7 @@ class CentralizedSubscriptionTest extends TestCase
         return [$tenant, $gateway];
     }
 
-    public function test_subscribe_renew_and_continue_all_resolve_the_same_gateway(): void
+    public function test_new_subscription_payments_refuse_a_shared_gateway(): void
     {
         [$tenant, $gateway] = $this->setUpCentralized();
         session(['current_environment_id' => $tenant->id]);
@@ -45,9 +46,9 @@ class CentralizedSubscriptionTest extends TestCase
         $resolver = app(PaymentGatewayResolver::class);
 
         // subscribe / renew resolve by id from the request
-        $this->assertSame($gateway->id, $resolver->forId($gateway->id, $tenant->id)?->id);
+        $this->assertNull($resolver->forId($gateway->id, $tenant->id));
         // continue-payment resolves from the stored order's tenant environment
-        $this->assertSame($gateway->id, $resolver->forCode('taramoney', $tenant->id)?->id);
+        $this->assertNull($resolver->forCode('taramoney', $tenant->id));
     }
 
     public function test_a_refund_can_resolve_the_gateway_of_a_centralized_transaction(): void
@@ -57,7 +58,7 @@ class CentralizedSubscriptionTest extends TestCase
         session(['current_environment_id' => $tenant->id]);
 
         $this->assertNotNull(
-            app(PaymentGatewayResolver::class)->forId($gateway->id, $tenant->id),
+            app(PaymentGatewayResolver::class)->forTransaction(new Transaction(['environment_id' => $tenant->id, 'payment_method' => 'taramoney', 'payment_gateway_setting_id' => $gateway->id])),
             'RefundService must resolve the gateway that took the payment'
         );
     }

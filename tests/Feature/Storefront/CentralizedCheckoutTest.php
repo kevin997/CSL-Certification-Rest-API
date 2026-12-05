@@ -47,17 +47,27 @@ class CentralizedCheckoutTest extends TestCase
 
     public function test_the_gateway_the_storefront_advertises_is_resolvable_at_checkout(): void
     {
-        [, $tenant, $gateway] = $this->centralizedSetup();
-
-        // Exactly what the storefront request establishes.
+        [, $tenant, $providerGateway] = $this->centralizedSetup();
+        $gateway = $providerGateway->replicate();
+        $gateway->environment_id = $tenant->id;
+        $gateway->save();
         session(['current_environment_id' => $tenant->id]);
 
-        $listed = app(PaymentGatewayResolver::class)->listFor($tenant->id);
-        $this->assertCount(1, $listed, 'the storefront advertises the provider gateway');
+        $listed = $this->getJson("/api/storefront/{$tenant->id}/payment-gateways")
+            ->assertOk()->json('data');
+        $this->assertCount(1, $listed);
+        $this->assertSame($gateway->id, $listed[0]['id']);
+        $this->assertSame($gateway->id, app(PaymentGatewayResolver::class)->forId($listed[0]['id'], $tenant->id)?->id);
+        $this->assertNull(app(PaymentGatewayResolver::class)->forId($providerGateway->id, $tenant->id));
+    }
 
-        $resolved = app(PaymentGatewayResolver::class)->forId($listed->first()->id, $tenant->id);
-        $this->assertNotNull($resolved, 'checkout must resolve the id it advertised');
-        $this->assertSame($gateway->id, $resolved->id);
+    public function test_a_space_without_its_own_gateway_has_no_payment_methods_even_with_a_legacy_flag(): void
+    {
+        [, $tenant] = $this->centralizedSetup();
+        $this->getJson("/api/storefront/{$tenant->id}/payment-gateways")
+            ->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson("/api/storefront/{$tenant->id}/payment-methods")
+            ->assertOk()->assertJsonCount(0, 'data');
     }
 
     public function test_an_unavailable_gateway_returns_422_not_500(): void
