@@ -121,12 +121,26 @@ class PaymentService
                 ];
             }
 
+            $tierTerms = null;
+            if ($order->type === Order::TYPE_SUBSCRIPTION_PRODUCT) {
+                $tier = DB::table('order_items')->where('order_id', $order->id)
+                    ->whereNotNull('course_product_plan_id')->first(['course_product_plan_terms']);
+                if ($tier !== null) {
+                    $tierTerms = json_decode($tier->course_product_plan_terms ?? '', true, flags: JSON_THROW_ON_ERROR);
+                }
+            }
+
             // Check if a transaction already exists for this order
             $existingTransaction = Transaction::where('order_id', $order->id)
                 ->where('status', 'pending')
                 ->first();
 
             if ($existingTransaction) {
+                if ($tierTerms !== null && ! \App\Services\Subscriptions\SubscriptionChargeTerms::matches(
+                    $tierTerms, $existingTransaction->total_amount, (string) $existingTransaction->currency,
+                )) {
+                    return ['success' => false, 'code' => 'tier_quote_mismatch', 'message' => 'The charge does not match the selected subscription plan.'];
+                }
                 Log::info('Found existing transaction for order', [
                     'order_id' => $order->id,
                     'transaction_id' => $existingTransaction->transaction_id,
@@ -208,6 +222,12 @@ class PaymentService
                 $environmentId,
                 $order
             );
+
+            if ($tierTerms !== null && ! \App\Services\Subscriptions\SubscriptionChargeTerms::matches(
+                $tierTerms, $transactionAmounts['total_amount'] ?? null, (string) $transaction->currency,
+            )) {
+                return ['success' => false, 'code' => 'tier_quote_mismatch', 'message' => 'The charge does not match the selected subscription plan.'];
+            }
 
             // Update transaction with extracted commission, tax information and total amount
             $transaction->update([

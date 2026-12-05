@@ -384,6 +384,24 @@ class SubscriptionProductController extends Controller
                 $environment->name
             );
 
+            if ($terms !== null && ! ($paymentResult['success'] ?? false)) {
+                if (($paymentResult['code'] ?? null) === 'tier_quote_mismatch') {
+                    DB::rollBack();
+
+                    return response()->json(['success' => false, 'code' => 'tier_quote_mismatch',
+                        'message' => 'The charge does not match the selected subscription plan.'], 409);
+                }
+
+                // The provider may have accepted an attempt before a failure or
+                // timeout. Keep the existing order for reconciliation, do not
+                // claim success, notify, or invite an automatic new attempt.
+                DB::commit();
+
+                return response()->json(['success' => false, 'code' => 'payment_status_unverified',
+                    'message' => 'We could not verify whether payment started. Check the existing order before retrying.',
+                    'data' => ['order_id' => $order->id]], 409);
+            }
+
             $responseData = [
                 'user' => $user,
                 'transaction' => $paymentResult['transaction'] ?? null,
