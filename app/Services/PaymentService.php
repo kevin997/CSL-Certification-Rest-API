@@ -89,7 +89,7 @@ class PaymentService
     /**
      * Create a payment for an order with environment-specific configuration
      */
-    public function createPayment(string $orderId, string $paymentMethod, array $paymentData = [], ?string $environment = null): array
+    public function createPayment(string $orderId, string $paymentMethod, array $paymentData = [], ?string $environment = null, ?int $pinnedGatewayId = null): array
     {
         Log::info("createPayment method called with orderId: $orderId, paymentMethod: $paymentMethod, environment: $environment");
 
@@ -128,6 +128,13 @@ class PaymentService
                 if ($tier !== null) {
                     $tierTerms = json_decode($tier->course_product_plan_terms ?? '', true, flags: JSON_THROW_ON_ERROR);
                 }
+            }
+
+            if ($pinnedGatewayId !== null && (
+                $tierTerms === null || (int) $order->payment_method !== $pinnedGatewayId
+                || (int) $order->environment_id !== (int) $environmentId
+            )) {
+                return ['success' => false, 'code' => 'tier_gateway_mismatch'];
             }
 
             // Check if a transaction already exists for this order
@@ -257,7 +264,15 @@ class PaymentService
             ]);
 
             // Initialize the payment gateway with environment-specific settings
-            $gateway = $this->initializeGateway($paymentMethod, $environment);
+            if ($pinnedGatewayId !== null) {
+                $settings = app(PaymentGatewayResolver::class)->forId($pinnedGatewayId, (int) $order->environment_id);
+                $adapter = $settings?->status && $settings->code === $paymentMethod
+                    && (int) $settings->environment_id === (int) $order->environment_id
+                    ? $this->gatewayFactory->create($paymentMethod, $settings) : null;
+                $gateway = ['success' => $adapter !== null, 'gateway' => $adapter, 'settings' => $settings];
+            } else {
+                $gateway = $this->initializeGateway($paymentMethod, $environment);
+            }
             if (! $gateway['success']) {
                 Log::warning('Payment Gateway initialization failed', [
                     'success' => false,

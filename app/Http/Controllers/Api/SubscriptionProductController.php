@@ -499,10 +499,43 @@ class SubscriptionProductController extends Controller
             return response()->json(['message' => 'Product is not a subscription product'], 400);
         }
 
-        // Do not renew a tier subscription at the legacy product price. A later
-        // renewal release must copy the settled line's immutable terms.
         if (OrderItem::query()->where('subscription_id', $subscription->id)->whereNotNull('course_product_plan_id')->exists()) {
-            return response()->json(['code' => 'subscription_plan_renewal_unavailable'], 409);
+            if (! config('subscription-checkout.signed_in_tiers') || ! config('subscription-checkout.stripe_tier_renewals')) {
+                return response()->json(['code' => 'subscription_plan_renewal_unavailable'], 409);
+            }
+
+            $context = $request->attributes->get(\App\Support\Tenancy\EnvironmentResolver::REQUEST_ATTRIBUTE);
+            abort_unless($context?->environment?->isDomainLive() && (int) $context->environment->id === (int) $environment->id, 404);
+            $input = $request->validate(['previous_order_item_id' => 'required|integer|min:1']);
+            abort_unless(app(\App\Services\Learner\SubscriptionContentEligibility::class)
+                ->supportsPlainTextCourseProduct((int) $environment->id, (int) $product->id), 409);
+
+            $gatewayId = (int) $request->input('payment_method');
+            $gateway = app(PaymentGatewayResolver::class)->forId($gatewayId, (int) $environment->id);
+            abort_unless($gateway?->status && $gateway->code === 'stripe'
+                && (int) $gateway->environment_id === (int) $environment->id, 422, 'Choose a Stripe account owned by this training space.');
+            $order = app(\App\Services\Subscriptions\ReserveTierRenewal::class)->reserve(
+                (int) $environment->id, (int) $user->id, $subscriptionId, (int) $input['previous_order_item_id'], $gatewayId,
+            );
+
+            // A crashed or timed-out sender cannot cause a second dispatch. A signed
+            // receipt can recover the attempt after the reply from Stripe was lost.
+            if ($order->status !== Order::STATUS_PENDING || DB::transactionLevel() !== 0
+                || DB::table('tier_renewal_reservations')->where('order_id', $order->id)
+                    ->whereNull('dispatch_claimed_at')->update(['dispatch_claimed_at' => now()]) !== 1) {
+                return response()->json(['success' => false, 'code' => 'payment_status_unverified',
+                    'data' => ['order_id' => $order->id]], 409);
+            }
+
+            $result = $this->makePaymentService()->createPayment($order->id, 'stripe', [], $environment->name, $gatewayId);
+            if (! ($result['success'] ?? false)) {
+                return response()->json(['success' => false, 'code' => ($result['code'] ?? null) === 'tier_quote_mismatch'
+                    ? 'tier_quote_mismatch' : 'payment_status_unverified', 'data' => ['order_id' => $order->id]], 409);
+            }
+
+            return response()->json(['success' => true, 'data' => array_merge([
+                'order' => $order, 'transaction' => $result['transaction'] ?? null,
+            ], $this->buildPaymentResponseData($result))]);
         }
 
         try {

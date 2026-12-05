@@ -66,7 +66,7 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         $gateway = PaymentGatewaySetting::withoutGlobalScopes()->forceCreate(['environment_id'=>$e->id,
             'gateway_name'=>'Fixture Stripe','code'=>'stripe','status'=>true,'is_default'=>true,'mode'=>'sandbox','settings'=>['api_key'=>'sk_test_only','webhook_secret'=>'whsec_fixture']]);
         $fake = \Mockery::mock(PaymentGatewayInterface::class);
-        $fake->shouldReceive('createPayment')->once()->withArgs(fn (Transaction $payment, array $ignored) =>
+        $fake->shouldReceive('createPayment')->twice()->withArgs(fn (Transaction $payment, array $ignored) =>
             DB::transactionLevel() === 0 && $payment->currency === 'XAF' && bccomp((string) $payment->total_amount, '1000.00', 2) === 0
         )->andReturn($loseResponse ? ['success'=>false,'message'=>'Synthetic gateway timeout'] : ['success'=>true,'type'=>'client_secret','value'=>'synthetic-payment-reference','publishable_key'=>'synthetic-only']);
         PaymentGatewayFactory::fake('stripe', $fake);
@@ -115,9 +115,9 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         $webhook = $base.'/payments/transactions/webhook/stripe/'.$e->id;
         $receipt = ['id'=>'pi_fixture','object'=>'payment_intent','status'=>'succeeded','currency'=>'xaf',
             'metadata'=>['transaction_id'=>(string) $txn->id,'order_id'=>(string) $o->id,'environment_id'=>(string) $e->id]];
-        $postReceipt = function (string $eventId, int $amount) use ($webhook, $receipt) {
+        $postReceipt = function (string $eventId, int $amount, ?array $differentReceipt = null) use ($webhook, $receipt) {
             $body = json_encode(['id'=>$eventId,'type'=>'payment_intent.succeeded',
-                'data'=>['object'=>$receipt + ['amount'=>$amount, 'amount_received'=>$amount]]], JSON_THROW_ON_ERROR);
+                'data'=>['object'=>($differentReceipt ?? $receipt) + ['amount'=>$amount, 'amount_received'=>$amount]]], JSON_THROW_ON_ERROR);
             $timestamp = time();
             $signature = hash_hmac('sha256', $timestamp.'.'.$body, 'whsec_fixture');
 
@@ -137,6 +137,30 @@ final class SubscriptionFormPaymentJourneyTest extends TestCase
         $expires = DB::table('paid_course_periods')->where('course_id',$course)->value('ends_at');
         $this->travelTo(\Illuminate\Support\Carbon::parse($expires));
         $this->assertFalse((new PaidCoursePeriods)->allowsTemplate($e->id,$u->id,$template,$course));
+        $period = DB::table('paid_course_periods')->where('course_id',$course)->first();
+        $renew = $base.'/subscription-products/subscriptions/'.$period->product_subscription_id.'/renew';
+        $renewal = ['payment_method'=>$gateway->id, 'previous_order_item_id'=>$period->order_item_id];
+        $this->postJson($renew, $renewal)->assertConflict()->assertJsonPath('code', 'subscription_plan_renewal_unavailable');
+        config(['subscription-checkout.stripe_tier_renewals'=>true]);
+        $started = $this->postJson($renew, $renewal);
+        if ($loseResponse) {
+            $started->assertConflict()->assertJsonPath('code', 'payment_status_unverified');
+        } else {
+            $started->assertOk();
+        }
+        $renewalOrder = $started->json($loseResponse ? 'data.order_id' : 'data.order.id');
+        $this->postJson($renew, $renewal)->assertConflict()->assertJsonPath('data.order_id', $renewalOrder);
+        $this->assertDatabaseCount('transactions', 2);
+        $renewalTransaction = Transaction::where('order_id', $renewalOrder)->firstOrFail();
+        $renewalReceipt = $receipt;
+        $renewalReceipt['id'] = 'pi_fixture_renew';
+        $renewalReceipt['metadata']['transaction_id'] = (string) $renewalTransaction->id;
+        $renewalReceipt['metadata']['order_id'] = (string) $renewalOrder;
+        $postReceipt('evt_renew_correct', 1000, $renewalReceipt)->assertOk()->assertJsonPath('status', 'processed');
+        $postReceipt('evt_renew_replayed', 1000, $renewalReceipt)->assertOk()->assertJsonPath('status', 'skipped');
+        $this->assertDatabaseCount('paid_course_periods', 2);
+        $this->assertDatabaseCount('product_subscriptions', 1);
+        $this->assertTrue((new PaidCoursePeriods)->allowsTemplate($e->id,$u->id,$template,$course));
         $this->travelBack();
     }
 }

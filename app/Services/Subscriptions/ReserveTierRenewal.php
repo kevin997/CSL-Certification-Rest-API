@@ -65,7 +65,9 @@ final class ReserveTierRenewal
             $line->forceFill([
                 'order_id' => $order->id, 'product_id' => $subscription->product_id, 'quantity' => 1,
                 'price' => $terms['price'], 'total' => $terms['price'], 'is_subscription' => true,
-                'subscription_id' => $subscriptionId, 'course_product_plan_id' => $terms['plan_id'],
+                // subscription_id on the order line is the fulfillment marker.
+                // The reservation links the pending renewal until a verified receipt.
+                'course_product_plan_id' => $terms['plan_id'],
                 'course_product_plan_terms' => json_encode($terms, JSON_THROW_ON_ERROR),
             ])->save();
             DB::table('tier_renewal_reservations')->insert([
