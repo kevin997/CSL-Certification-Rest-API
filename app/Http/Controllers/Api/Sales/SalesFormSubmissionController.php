@@ -44,7 +44,7 @@ class SalesFormSubmissionController extends Controller
         $form = SalesForm::withoutGlobalScopes()
             ->with([
                 'fields',
-                'products:id,name,slug,price,discount_price,currency,thumbnail_path',
+                'products:id,name,slug,price,discount_price,currency,thumbnail_path,is_subscription',
                 'products.courses:id,title,template_id',
                 'products.courses.template:id',
                 'products.courses.template.blocks:id,template_id,title,order',
@@ -172,6 +172,10 @@ class SalesFormSubmissionController extends Controller
                 'success' => false,
                 'message' => 'Invalid environment.',
             ], 400);
+        }
+
+        if ($blocked = \App\Services\Subscriptions\PlanCheckoutGate::previewOnly($request, (int) $environment->id, $products->pluck('id')->all())) {
+            return $blocked;
         }
 
         $meta = app(MetaConversionsService::class);

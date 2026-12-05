@@ -246,6 +246,10 @@ class SubscriptionProductController extends Controller
             return response()->json(['errors' => $validator->errors()], 422);
         }
 
+        if ($blocked = \App\Services\Subscriptions\PlanCheckoutGate::previewOnly($request, (int) $environment->id, collect($request->input('products'))->pluck('id')->all())) {
+            return $blocked;
+        }
+
         if (strtolower($request->input('email')) !== strtolower($user->email)) {
             return response()->json([
                 'message' => 'Email must match authenticated user',

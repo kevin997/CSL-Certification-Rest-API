@@ -752,6 +752,13 @@ Route::middleware(['auth:sanctum', 'environment.required', 'device.active'])->gr
     Route::delete('/product-categories/{id}', [ProductCategoryController::class, 'destroy']);
     Route::get('/product-categories/hierarchy', [ProductCategoryController::class, 'hierarchy']);
 
+    Route::middleware('academy.staff')->group(function () {
+        $controller = \App\Http\Controllers\Api\CourseProductPlanController::class;
+        Route::get('/products/{productId}/subscription-plans', [$controller,'index'])->whereNumber('productId');
+        Route::post('/products/{productId}/subscription-plans', [$controller,'save'])->whereNumber('productId');
+        Route::put('/products/{productId}/subscription-plans/{planId}', [$controller,'save'])->whereNumber('productId')->whereNumber('planId');
+    });
+
     // Product routes
     Route::get('/products', [ProductController::class, 'index']);
     Route::post('/products', [ProductController::class, 'store']);
@@ -1077,6 +1084,7 @@ Route::post('/certificate-content/{certificateContentId}/issue', [CertificateCon
 Route::get('/user/certificates', [CertificateController::class, 'getUserCertificates'])->middleware(['auth:sanctum', 'environment.required']);
 
 Route::group(['prefix' => 'storefront'], function () {
+    Route::get('/{environmentId}/products/{productId}/subscription-plans', [\App\Http\Controllers\Api\CourseProductPlanController::class,'catalog'])->whereNumber('environmentId')->whereNumber('productId');
     // Public storefront routes that don't require authentication
     Route::get('/{environmentId}/products', [StorefrontController::class, 'getProducts']);
     Route::get('/{environmentId}/products/{productId}', [StorefrontController::class, 'getProduct']);
