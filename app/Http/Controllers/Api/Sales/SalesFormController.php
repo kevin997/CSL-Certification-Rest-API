@@ -348,10 +348,23 @@ class SalesFormController extends Controller
     {
         $form = SalesForm::findOrFail($id);
 
+        $filters = $request->validate([
+            'page' => ['sometimes', 'integer', 'min:1'],
+            'per_page' => ['sometimes', 'integer', 'between:1,100'],
+            'search' => ['nullable', 'string', 'max:120'],
+            'status' => ['nullable', 'in:pending,completed,cancelled'],
+        ]);
+        $search = trim($filters['search'] ?? '');
         $submissions = $form->submissions()
             ->with(['orders:id,sales_form_submission_id,order_number,status,total_amount,currency'])
+            ->when(! empty($filters['status']), fn ($q) => $q->where('status', $filters['status']))
+            ->when($search !== '', fn ($q) => $q->where(function ($match) use ($search) {
+                $like = '%'.str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $search).'%';
+                $match->whereRaw("name LIKE ? ESCAPE '!'", [$like])->orWhereRaw("email LIKE ? ESCAPE '!'", [$like]);
+            }))
             ->orderBy('created_at', 'desc')
-            ->paginate($request->get('per_page', 15));
+            ->orderByDesc('id')
+            ->paginate($filters['per_page'] ?? 15);
 
         return response()->json([
             'success' => true,
