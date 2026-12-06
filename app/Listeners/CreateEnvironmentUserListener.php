@@ -9,16 +9,14 @@ use App\Models\Environment;
 use App\Models\EnvironmentUser;
 use App\Models\User;
 use App\Notifications\EnvironmentAccountCreated;
-use App\Services\Sales\ShortLinkService;
+use App\Services\Auth\PasswordSetupLinkService;
 use App\Services\TelegramService;
 use App\Support\PhoneNumber;
-use App\Support\Tenancy\TenantUrl;
 use Carbon\Carbon;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
-use Illuminate\Support\Facades\Password;
 
 class CreateEnvironmentUserListener implements ShouldQueue
 {
@@ -119,15 +117,7 @@ class CreateEnvironmentUserListener implements ShouldQueue
      */
     private function passwordSetupUrl($user, $environment): string
     {
-        $token = Password::broker()->createToken($user);
-
-        $url = TenantUrl::to($environment, '/auth/reset-password', [
-            'token' => $token,
-            'email' => $user->email,
-            'environment_id' => $environment->id,
-        ]);
-
-        return app(ShortLinkService::class)->forUrl($url, $environment, 1);
+        return app(PasswordSetupLinkService::class)->url($user, $environment);
     }
 
     private function sendPasswordSetupWhatsApp($user, string $url): void
