@@ -59,6 +59,8 @@ class EnrollmentController extends Controller
             'course_id' => 'nullable|integer|exists:courses,id',
             'user_id' => 'nullable|integer|exists:users,id',
             'status' => 'nullable|string|in:enrolled,in-progress,completed,dropped,cancelled,expired,active',
+            'search' => 'nullable|string|max:160',
+            'page' => 'nullable|integer|min:1|max:10000000',
             'sort_by' => 'nullable|string|in:created_at,updated_at,expires_at',
             'sort_order' => 'nullable|string|in:asc,desc',
             'per_page' => 'nullable|integer|min:1|max:100',
@@ -73,87 +75,16 @@ class EnrollmentController extends Controller
 
         $environmentId = $request->attributes->get(EnsureAcademyStaff::ACADEMY_ID);
 
-        $query = Enrollment::query();
-
-        // Apply environment filter
-        $query->where('environment_id', $environmentId);
-
-        // Eager load course with its template and user
-        $query->with(['course' => function ($query) {
-            $query->with('template');
-        }, 'user:id,name,email,profile_photo_path']);
-
-        // Apply course filter
-        if ($request->has('course_id')) {
-            $query->where('course_id', $request->input('course_id'));
+        // The host-resolved, authorized space remains authoritative for both halves of the list.
+        if ($request->filled('user_id') && Auth::id() != $request->input('user_id') && ! Auth::user()->isAdmin()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'You do not have permission to view enrollments for other users',
+            ], Response::HTTP_FORBIDDEN);
         }
 
-        // Apply user filter
-        if ($request->has('user_id')) {
-            // Only allow admins or the user themselves to filter by user_id
-            if (Auth::id() != $request->input('user_id') && !Auth::user()->isAdmin()) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'You do not have permission to view enrollments for other users',
-                ], Response::HTTP_FORBIDDEN);
-            }
-            $query->where('user_id', $request->input('user_id'));
-        }
-
-        // Apply status filter
-        if ($request->has('status')) {
-            $query->where('status', Enrollment::normalizeStatus($request->input('status')));
-        }
-
-        $sortBy = $request->input('sort_by', 'created_at');
-        $sortOrder = $request->input('sort_order', 'desc');
-        $query->orderBy($sortBy, $sortOrder);
-
-        $perPage = $request->input('per_page', 15);
-        $page = LengthAwarePaginator::resolveCurrentPage();
-        $enrollments = $query->get();
-
-        if (!$request->filled('course_id') && !$request->filled('status')) {
-            $enrolledUserIds = $enrollments->pluck('user_id')->filter()->unique()->values();
-
-            $environmentUsers = EnvironmentUser::where('environment_id', $environmentId)
-                ->when($request->filled('user_id'), function ($query) use ($request) {
-                    $query->where('user_id', $request->input('user_id'));
-                })
-                ->when($enrolledUserIds->isNotEmpty(), function ($query) use ($enrolledUserIds) {
-                    $query->whereNotIn('user_id', $enrolledUserIds);
-                })
-                ->with('user:id,name,email,profile_photo_path')
-                ->get()
-                ->map(function (EnvironmentUser $environmentUser) {
-                    return [
-                        'id' => 'environment-user-' . $environmentUser->id,
-                        'course_id' => null,
-                        'user_id' => (string) $environmentUser->user_id,
-                        'user' => $environmentUser->user,
-                        'course' => null,
-                        'status' => Enrollment::STATUS_ENROLLED,
-                        'progress_percentage' => 0,
-                        'created_at' => $environmentUser->created_at,
-                        'updated_at' => $environmentUser->updated_at,
-                        'enrolled_at' => $environmentUser->joined_at ?? $environmentUser->created_at,
-                        'completed_at' => null,
-                        'last_activity_at' => null,
-                        'is_environment_member_only' => true,
-                    ];
-                });
-
-            $enrollments = $enrollments->concat($environmentUsers);
-        }
-
-        $enrollments = $enrollments->sortBy($sortBy, SORT_REGULAR, $sortOrder === 'desc')->values();
-
-        $paginatedEnrollments = new LengthAwarePaginator(
-            $enrollments->forPage($page, $perPage)->values(),
-            $enrollments->count(),
-            $perPage,
-            $page,
-            ['path' => LengthAwarePaginator::resolveCurrentPath()]
+        $paginatedEnrollments = app(\App\Services\Learner\InstructorRoster::class)->page(
+            (int) $environmentId, $validator->validated()
         );
         $paginatedEnrollments->appends($request->query());
 
