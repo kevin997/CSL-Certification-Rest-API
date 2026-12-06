@@ -30,6 +30,7 @@ class PasswordSetupLinkService
             'token' => $token,
             'email' => $user->email,
             'environment_id' => $environment->id,
+            'flow' => 'learner-setup',
         ]);
 
         return $this->shortLinks->forUrl($url, $environment, 1);
