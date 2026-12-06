@@ -287,11 +287,12 @@ class OrderController extends Controller
         $sortDirection = $request->input('sort_direction', 'desc');
         $allowedSortFields = ['order_number', 'total_amount', 'status', 'created_at'];
 
-        if (in_array($sortField, $allowedSortFields)) {
-            $query->orderBy($sortField, $sortDirection === 'asc' ? 'asc' : 'desc');
-        } else {
-            $query->orderBy('created_at', 'desc');
+        if (! in_array($sortField, $allowedSortFields, true)) {
+            $sortField = 'created_at';
+            $sortDirection = 'desc';
         }
+        $sortDirection = $sortDirection === 'asc' ? 'asc' : 'desc';
+        $query->orderBy($sortField, $sortDirection)->orderBy('id', $sortDirection);
 
         // Pagination
         $perPage = $request->input('per_page', 15);
