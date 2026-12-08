@@ -24,6 +24,11 @@ services:
     restart: unless-stopped
     environment:
       CONTAINER_ROLE: app
+      # Temporary course access remains dark unless explicitly configured for a verified pilot.
+      KURSA_TEMPORARY_COURSE_ACCESS_ENABLED: ${KURSA_TEMPORARY_COURSE_ACCESS_ENABLED:-false}
+      KURSA_TEMPORARY_COURSE_ACCESS_HOST: ${KURSA_TEMPORARY_COURSE_ACCESS_HOST:-}
+      KURSA_TEMPORARY_COURSE_ACCESS_SPACE: ${KURSA_TEMPORARY_COURSE_ACCESS_SPACE:-0}
+      KURSA_TEMPORARY_COURSE_ACCESS_SIGNING_KEY: ${KURSA_TEMPORARY_COURSE_ACCESS_SIGNING_KEY:-}
       # Operator-only, read-only DNS preflight. Both values default to unset.
       KURSA_HOSTINGER_DNS_READ_TOKEN: ${KURSA_HOSTINGER_DNS_READ_TOKEN:-}
       VERCEL_TOKEN: ${VERCEL_TOKEN:-}
