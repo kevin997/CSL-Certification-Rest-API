@@ -2,7 +2,7 @@
 
 ## Current release boundary
 
-This PR contains an isolated persistence and eligibility foundation, not a deployable recovery feature. It adds no routes or login/credential behavior. Do not run the migration on production solely for this PR. The course permission must never be accepted by Sanctum, normal web authentication, SSO, password reset, the full Study Room, or general user endpoints.
+This PR contains an isolated persistence and eligibility foundation, not a deployable recovery feature. It adds no routes or login/credential behavior. The schema is a test fixture, not an auto-loaded migration. Add the actual migration in the separately verified release. The course permission must never be accepted by Sanctum, normal web authentication, SSO, password reset, the full Study Room, or general user endpoints.
 
 The learner starts from a tenant site's first-party page and gives an instructor a random request reference. The instructor verifies the learner using an established channel, completes step-up, and approves from Learners → Devices → Security & passwords for one course. The instructor sees a single-use approval code once. The learner enters it in the original browser; that browser receives a new read-only course grant for 30 minutes. Neither the instructor nor this feature can set a shared account password, access another space, or sign in as the learner.
 
@@ -18,4 +18,4 @@ The store scopes the reference, origin, teacher, exact enrollment, learner, and 
 
 ## Isolated checks
 
-PHPUnit tests use an in-memory SQLite database, the new migration and the production policy classes. The tests cover exact browser/tenant/course, one-time redemption, secret rotation, attempt limit, transactional audit failure, entitlement removal and verified subscription expiry/refund. This is not a mixed browser/API end-to-end test or production-engine concurrency proof.
+PHPUnit tests use an in-memory SQLite database, the feature schema fixture and the production policy classes. The tests cover exact browser/tenant/course, one-time redemption, secret rotation, attempt limit, transactional audit failure, entitlement removal and verified subscription expiry/refund. This is not a mixed browser/API end-to-end test or production-engine concurrency proof.

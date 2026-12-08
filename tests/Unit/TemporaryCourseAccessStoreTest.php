@@ -33,14 +33,14 @@ final class TemporaryCourseAccessStoreTest extends TestCase
         Facade::clearResolvedInstances();
         Facade::setFacadeApplication($container);
 
-        // Synthetic catalog/roster tables; use the actual Eloquent policy and actual feature migration.
+        // Synthetic catalog/roster tables; use the actual Eloquent policy and feature schema fixture.
         DB::statement('CREATE TABLE users (id INTEGER PRIMARY KEY, role VARCHAR(32))');
         DB::statement('CREATE TABLE environments (id INTEGER PRIMARY KEY, owner_id INTEGER, is_active BOOLEAN, deleted_at TIMESTAMP NULL)');
         DB::statement('CREATE TABLE environment_user (id INTEGER PRIMARY KEY, environment_id INTEGER, user_id INTEGER, role VARCHAR(32))');
         DB::statement('CREATE TABLE templates (id INTEGER PRIMARY KEY, environment_id INTEGER, deleted_at TIMESTAMP NULL)');
         DB::statement('CREATE TABLE courses (id INTEGER PRIMARY KEY, environment_id INTEGER, created_by INTEGER, status VARCHAR(32), template_id INTEGER, deleted_at TIMESTAMP NULL)');
         DB::statement('CREATE TABLE enrollments (id INTEGER PRIMARY KEY, environment_id INTEGER, user_id INTEGER, course_id INTEGER, status VARCHAR(32), is_provisional BOOLEAN, subscription_only BOOLEAN, deleted_at TIMESTAMP NULL)');
-        (require __DIR__.'/../../database/migrations/2026_12_08_180000_create_temporary_course_access_tables.php')->up();
+        (require __DIR__.'/../Fixtures/temporary-course-access/schema.php')->up();
 
         DB::table('users')->insert([['id' => 11, 'role' => 'individual_teacher'], ['id' => 13, 'role' => 'learner'], ['id' => 19, 'role' => 'company_teacher']]);
         DB::table('environments')->insert([['id' => 7, 'owner_id' => 11, 'is_active' => true], ['id' => 8, 'owner_id' => 19, 'is_active' => true]]);
