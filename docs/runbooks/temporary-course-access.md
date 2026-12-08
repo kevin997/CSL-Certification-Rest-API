@@ -1,0 +1,21 @@
+# Temporary course access during delivery outages
+
+## Current release boundary
+
+This PR contains an isolated persistence and eligibility foundation, not a deployable recovery feature. It adds no routes or login/credential behavior. Do not run the migration on production solely for this PR. The course permission must never be accepted by Sanctum, normal web authentication, SSO, password reset, the full Study Room, or general user endpoints.
+
+The learner starts from a tenant site's first-party page and gives an instructor a random request reference. The instructor verifies the learner using an established channel, completes step-up, and approves from Learners → Devices → Security & passwords for one course. The instructor sees a single-use approval code once. The learner enters it in the original browser; that browser receives a new read-only course grant for 30 minutes. Neither the instructor nor this feature can set a shared account password, access another space, or sign in as the learner.
+
+The store scopes the reference, origin, teacher, exact enrollment, learner, and course. The first release can only support active teachers who created the course and are still in its space. It checks a published course, non-provisional active enrollment and, for subscription-only enrollments, a current verified unreversed paid period. Every read rechecks eligibility. Codes and browser secrets are stored only as digests. Approval, redemption and revoke record a minimal audit event in the same transaction. A failed audit rolls back the transition.
+
+## Before exposing routes or turning on production
+
+1. Bind the Next.js first-party adapter to a verified, active canonical tenant from authoritative configuration. Never treat a browser-supplied frontend-domain header, environment ID, Host or Origin alone as authorization. If the adapter must call the shared API, require a private service credential and bind the envelope to method, operation, canonical host, body hash, timestamp and nonce. Validate both staff identity and verified tenant server-side. Deny previews/shared hosts until a tenant-specific origin can be verified.
+2. Require existing staff step-up, explicit learner identity confirmation, normal CSRF protections, rate limits for request creation and approval/redeem, no-store responses and a host-only HttpOnly Secure cookie for each browser secret. Redact request/response secrets from replay tools, analytics, traces, errors and logs. Keep codes and secrets out of URLs. No customer emails or WhatsApp messages are sent by the workflow.
+3. Expose only a separate course reader with a whitelisted content projection of the current permitted course. Start with published safe formats, no graded work, order details, submissions, export, account state or unlocked resources. If private video is later supported, authorize each URL from the same grant and enforce a short playback TTL. Do not reuse a course controller that writes progress or makes a full learner session.
+4. Use bilingual UI and honest availability states. Test the two-browser workflow with an approved synthetic learner while both notification channels are off. Check cross-space/course, revoked teacher, target role changes, deleted/dropped/unpaid enrollments, subscription expiry/refund, expiry/replay and concurrent redemption on the production database engine. Verify normal login and the signed-in learner session remain unchanged. Verify CORS and forged host behavior in hosted staging, not against live accounts.
+5. Roll out default-off with a space allowlist after staging proof, monitor scoped audit/denials without secret logging, and use a server-side feature flag to withdraw all temporary routes without disabling regular learning. Schedule expiration pruning; review retention and expiry for audit events before activation. No production configuration, learner records or credentials changed by this PR.
+
+## Isolated checks
+
+PHPUnit tests use an in-memory SQLite database, the new migration and the production policy classes. The tests cover exact browser/tenant/course, one-time redemption, secret rotation, attempt limit, transactional audit failure, entitlement removal and verified subscription expiry/refund. This is not a mixed browser/API end-to-end test or production-engine concurrency proof.
