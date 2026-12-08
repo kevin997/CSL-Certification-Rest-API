@@ -7,6 +7,7 @@ namespace Tests\Unit;
 use App\Services\Learner\CourseAccessEligibility;
 use App\Services\Learner\PaidCoursePeriods;
 use App\Services\Learner\TemporaryCourseAccess;
+use App\Services\Learner\TemporaryCourseReader;
 use Illuminate\Container\Container;
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Support\Facades\DB;
@@ -37,8 +38,8 @@ final class TemporaryCourseAccessStoreTest extends TestCase
         DB::statement('CREATE TABLE users (id INTEGER PRIMARY KEY, role VARCHAR(32))');
         DB::statement('CREATE TABLE environments (id INTEGER PRIMARY KEY, owner_id INTEGER, is_active BOOLEAN, deleted_at TIMESTAMP NULL)');
         DB::statement('CREATE TABLE environment_user (id INTEGER PRIMARY KEY, environment_id INTEGER, user_id INTEGER, role VARCHAR(32))');
-        DB::statement('CREATE TABLE templates (id INTEGER PRIMARY KEY, environment_id INTEGER, deleted_at TIMESTAMP NULL)');
-        DB::statement('CREATE TABLE courses (id INTEGER PRIMARY KEY, environment_id INTEGER, created_by INTEGER, status VARCHAR(32), template_id INTEGER, deleted_at TIMESTAMP NULL)');
+        DB::statement('CREATE TABLE templates (id INTEGER PRIMARY KEY, environment_id INTEGER, status TEXT, deleted_at TIMESTAMP NULL)');
+        DB::statement('CREATE TABLE courses (id INTEGER PRIMARY KEY, environment_id INTEGER, title TEXT, created_by INTEGER, status VARCHAR(32), template_id INTEGER, deleted_at TIMESTAMP NULL)');
         DB::statement('CREATE TABLE enrollments (id INTEGER PRIMARY KEY, environment_id INTEGER, user_id INTEGER, course_id INTEGER, status VARCHAR(32), is_provisional BOOLEAN, subscription_only BOOLEAN, deleted_at TIMESTAMP NULL)');
         (require __DIR__.'/../Fixtures/temporary-course-access/schema.php')->up();
 
@@ -50,8 +51,8 @@ final class TemporaryCourseAccessStoreTest extends TestCase
             ['environment_id' => 7, 'user_id' => 19, 'role' => 'company_teacher'],
             ['environment_id' => 8, 'user_id' => 13, 'role' => 'learner'],
         ]);
-        DB::table('templates')->insert(['id' => 18, 'environment_id' => 7]);
-        DB::table('courses')->insert(['id' => 14, 'environment_id' => 7, 'created_by' => 11, 'status' => 'published', 'template_id' => 18]);
+        DB::table('templates')->insert(['id' => 18, 'environment_id' => 7, 'status' => 'published']);
+        DB::table('courses')->insert(['id' => 14, 'environment_id' => 7, 'title' => 'Safe course', 'created_by' => 11, 'status' => 'published', 'template_id' => 18]);
         DB::table('enrollments')->insert(['id' => 12, 'environment_id' => 7, 'user_id' => 13, 'course_id' => 14, 'status' => 'enrolled', 'is_provisional' => false, 'subscription_only' => false]);
         $this->access = new TemporaryCourseAccess(new CourseAccessEligibility(new PaidCoursePeriods()));
     }
@@ -159,6 +160,45 @@ final class TemporaryCourseAccessStoreTest extends TestCase
         $this->assertTrue($this->access->allowsRead(7, self::HOST, $ref, 14, $secret, 1004));
         DB::table('transactions')->where('id', 5)->update(['refunded_at' => now()]);
         $this->assertFalse($this->access->allowsRead(7, self::HOST, $ref, 14, $secret, 1005));
+    }
+
+    public function test_reader_projects_only_published_unrestricted_plain_text_and_revoke_blocks_it(): void
+    {
+        DB::statement('CREATE TABLE blocks (id INTEGER PRIMARY KEY, template_id INTEGER, status TEXT, "order" INTEGER, deleted_at TIMESTAMP NULL)');
+        DB::statement('CREATE TABLE activities (id INTEGER PRIMARY KEY, block_id INTEGER, content_type TEXT, content_id INTEGER, type TEXT, status TEXT, "order" INTEGER, conditions TEXT, settings TEXT, title TEXT, deleted_at TIMESTAMP NULL)');
+        DB::statement('CREATE TABLE text_contents (id INTEGER PRIMARY KEY, activity_id INTEGER, format TEXT, content TEXT, deleted_at TIMESTAMP NULL)');
+        DB::table('blocks')->insert([['id' => 61, 'template_id' => 18, 'status' => 'published', 'order' => 0], ['id' => 62, 'template_id' => 18, 'status' => 'draft', 'order' => 1], ['id' => 63, 'template_id' => 21, 'status' => 'published', 'order' => 0]]);
+        $insert = function (int $id, array $changes = [], string $format = 'plain'): void {
+            DB::table('activities')->insert(array_replace([
+                'id' => $id, 'block_id' => 61, 'status' => 'published',
+                'type' => 'text', 'content_type' => \App\Models\TextContent::class, 'content_id' => 100 + $id,
+                'order' => $id, 'conditions' => null, 'settings' => null, 'title' => 'Item '.$id,
+            ], $changes));
+            DB::table('text_contents')->insert(['id' => 100 + $id, 'activity_id' => $id, 'format' => $format, 'content' => 'Text '.$id]);
+        };
+        $insert(1);
+        $insert(2, ['conditions' => '{"opens":"later"}']);
+        $insert(3, ['settings' => '{"visibility":"private"}']);
+        $insert(4, [], 'html');
+        $insert(5, ['block_id' => 62]);
+        $insert(6, ['block_id' => 63]);
+        $insert(7, ['status' => 'draft']);
+        $insert(8, ['content_id' => 999]);
+        $insert(9, ['type' => 'documentation']);
+        $start = $this->access->start(7, self::HOST, 1000);
+        $ref = $start['reference'];
+        $reader = new TemporaryCourseReader($this->access);
+        $this->assertNull($reader->read(7, self::HOST, $ref, 14, $start['browser_secret'], 1001));
+        $code = $this->access->approve(7, self::HOST, $ref, 11, 12, 13, 14, 1001);
+        $this->assertNotNull($code);
+        $secret = $this->access->redeem(7, self::HOST, $ref, $start['browser_secret'], $code, 1002);
+        $this->assertNotNull($secret);
+        $this->assertSame(['title' => 'Safe course', 'items' => [['title' => 'Item 1', 'text' => 'Text 1']]],
+            $reader->read(7, self::HOST, $ref, 14, $secret, 1003));
+        $this->assertNull($reader->read(7, self::HOST, $ref, 15, $secret, 1003));
+        $this->assertNull($reader->read(8, self::HOST, $ref, 14, $secret, 1003));
+        $this->assertTrue($this->access->revoke(7, self::HOST, $ref, 11, 1004));
+        $this->assertNull($reader->read(7, self::HOST, $ref, 14, $secret, 1004));
     }
 
 }

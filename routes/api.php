@@ -145,6 +145,8 @@ Route::middleware('auth:sanctum')->post('/broadcasting/auth', function (Request 
 });
 
 // Health check endpoint for monitoring and deployment verification
+require __DIR__.'/temporary-course-access.php';
+
 Route::get('/health', function () {
     return response()->json([
         'status' => 'ok',
