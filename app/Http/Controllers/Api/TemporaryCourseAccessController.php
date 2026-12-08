@@ -14,6 +14,7 @@ use App\Support\Tenancy\EnvironmentResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Validator;
 
 final class TemporaryCourseAccessController extends Controller
@@ -72,6 +73,29 @@ final class TemporaryCourseAccessController extends Controller
         return $data === null ? $this->error('denied', 403) : $this->reply($data);
     }
 
+    public function confirm(Request $request): JsonResponse
+    {
+        $host = (string) config('temporary-course-access.host');
+        $space = $this->staffSpace($request, $host);
+        if (! $space || ! $this->statefulStaff($request)) {
+            return $this->error('unavailable', 404);
+        }
+
+        $input = $this->fields($request, ['current_password' => 'required|string|max:1024']);
+        $actor = $request->user();
+        $passwordHash = (string) $actor->getAuthPassword();
+        if (! $input || $passwordHash === '' || ! Hash::check($input['current_password'], $passwordHash)) {
+            return $this->error('denied', 403);
+        }
+
+        // A purpose-limited confirmation; never refresh the app-wide Fortify marker.
+        $request->session()->put('temporary_course_access_confirmed', [
+            'instructor' => (int) $actor->id, 'space' => (int) $space->id, 'at' => now()->timestamp,
+        ]);
+
+        return $this->reply(['confirmed' => true]);
+    }
+
     public function approve(Request $request, TemporaryCourseAccess $access): JsonResponse
     {
         $host = (string) config('temporary-course-access.host');
@@ -80,12 +104,12 @@ final class TemporaryCourseAccessController extends Controller
             return $this->error('unavailable', 404);
         }
 
-        // Fortify's existing password confirmation is checked on the current
-        // session. Do not accept a client-set freshness timestamp or a bearer token.
-        $confirmed = $request->hasSession() ? $request->session()->get('auth.password_confirmed_at') : null;
+        $confirmed = $request->hasSession() ? $request->session()->get('temporary_course_access_confirmed') : null;
         $now = now()->timestamp;
-        if (! is_int($confirmed) || $confirmed < $now - 300 || $confirmed > $now
-            || ! ($request->user()?->currentAccessToken() instanceof \Laravel\Sanctum\TransientToken)) {
+        if (! $this->statefulStaff($request) || ! is_array($confirmed)
+            || ($confirmed['instructor'] ?? null) !== (int) $request->user()->id
+            || ($confirmed['space'] ?? null) !== (int) $space->id
+            || ! is_int($confirmed['at'] ?? null) || $confirmed['at'] < $now - 300 || $confirmed['at'] > $now) {
             return $this->error('confirmation_required', 403);
         }
 
@@ -141,9 +165,16 @@ final class TemporaryCourseAccessController extends Controller
         $space = $this->enabled() ? $this->space($host) : null;
         $ctx = $request->attributes->get(EnvironmentResolver::REQUEST_ATTRIBUTE);
 
-        return $space && $ctx instanceof EnvironmentContext && $ctx->host === $host
+        return $space && $request->header('Origin') === 'https://'.$host
+            && $ctx instanceof EnvironmentContext && $ctx->host === $host
             && $ctx->source === EnvironmentContext::SOURCE_HOST && (int) $ctx->environment?->id === (int) $space->id
             ? $space : null;
+    }
+
+    private function statefulStaff(Request $request): bool
+    {
+        return $request->hasSession()
+            && $request->user()?->currentAccessToken() instanceof \Laravel\Sanctum\TransientToken;
     }
 
     private function fields(Request $request, array $rules): ?array

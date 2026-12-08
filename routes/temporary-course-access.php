@@ -10,6 +10,7 @@ Route::post('/internal/temporary-course-access', [TemporaryCourseAccessControlle
 Route::prefix('instructor/temporary-course-access')
     ->middleware(['auth:sanctum', 'environment.required', 'academy.staff', 'throttle:10,1'])
     ->group(function () {
+        Route::post('/confirm', [TemporaryCourseAccessController::class, 'confirm'])->middleware('throttle:4,1');
         Route::post('/approve', [TemporaryCourseAccessController::class, 'approve']);
         Route::post('/revoke', [TemporaryCourseAccessController::class, 'revoke']);
     });
