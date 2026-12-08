@@ -57,7 +57,15 @@ final readonly class TemporaryCourseAccess
                 return null;
             }
 
-            $entry = CourseAccessChallenge::fromRecord($row)->redeem($space, $host, $secret, $code, $now);
+            $challenge = CourseAccessChallenge::fromRecord($row);
+
+            // The request reference is shared with the instructor. A different browser
+            // must not be able to spend the requesting browser's code retry budget.
+            if (! $challenge->matchesRequestBrowser($secret)) {
+                return null;
+            }
+
+            $entry = $challenge->redeem($space, $host, $secret, $code, $now);
             if (! $entry) {
                 $q->increment('attempts');
 

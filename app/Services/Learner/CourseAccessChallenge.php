@@ -76,9 +76,8 @@ final readonly class CourseAccessChallenge
         if (! $this->onOrigin($spaceId, $host) || $this->revoked
             || $this->grantExpires !== null || $this->approvalExpires === null
             || $this->codeDigest === null || $now >= $this->approvalExpires
-            || ! preg_match('/\A[0-9a-f]{64}\z/D', $browserSecret)
+            || ! $this->matchesRequestBrowser($browserSecret)
             || ! preg_match('/\A[0-9A-F]{20}\z/D', $code)
-            || ! hash_equals($this->browserDigest, self::digest('browser', $browserSecret))
             || ! hash_equals($this->codeDigest, self::digest('approval', $code))) {
             return null;
         }
@@ -93,6 +92,13 @@ final readonly class CourseAccessChallenge
             ),
             'grant_secret' => $secret,
         ];
+    }
+
+    public function matchesRequestBrowser(string $secret): bool
+    {
+        return ! $this->revoked && $this->grantExpires === null
+            && (bool) preg_match('/\A[0-9a-f]{64}\z/D', $secret)
+            && hash_equals($this->browserDigest, self::digest('browser', $secret));
     }
 
     public function canRead(

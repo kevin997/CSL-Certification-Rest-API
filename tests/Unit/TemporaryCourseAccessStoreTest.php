@@ -108,12 +108,28 @@ final class TemporaryCourseAccessStoreTest extends TestCase
         $code = $this->access->approve(7, self::HOST, $ref, 11, 12, 13, 14, 1002);
         $this->assertNotNull($code);
         for ($i = 0; $i < 5; $i++) {
-            $this->assertNull($this->access->redeem(7, self::HOST, $ref, str_repeat('x', 64), $code, 1003));
+            $this->assertNull($this->access->redeem(7, self::HOST, $ref, $start['browser_secret'], str_repeat('0', 19), 1003));
         }
         $this->assertSame(5, (int) DB::table('temporary_course_access')->where('reference', $ref)->value('attempts'));
         $this->assertNull($this->access->redeem(7, self::HOST, $ref, $start['browser_secret'], $code, 1003));
         $this->assertSame(1, DB::table('temporary_course_access_events')->where('reference', $ref)->count());
     }
+    public function test_an_unrelated_browser_cannot_spend_the_learners_code_attempts(): void
+    {
+        $start = $this->access->start(7, self::HOST, 1000);
+        $other = $this->access->start(7, self::HOST, 1000);
+        $ref = $start['reference'];
+        $code = $this->access->approve(7, self::HOST, $ref, 11, 12, 13, 14, 1001);
+        $this->assertNotNull($code);
+        for ($i = 0; $i < 6; $i++) {
+            $this->assertNull($this->access->redeem(7, self::HOST, $ref, $other['browser_secret'], $code, 1002));
+        }
+        $this->assertSame(0, (int) DB::table('temporary_course_access')->where('reference', $ref)->value('attempts'));
+        $secret = $this->access->redeem(7, self::HOST, $ref, $start['browser_secret'], $code, 1002);
+        $this->assertNotNull($secret);
+        $this->assertTrue($this->access->allowsRead(7, self::HOST, $ref, 14, $secret, 1003));
+    }
+
     public function test_subscription_only_requires_a_verified_paid_period_and_denies_immediately_after_refund(): void
     {
         DB::statement("CREATE TABLE paid_course_periods (id INTEGER PRIMARY KEY, environment_id INTEGER, user_id INTEGER, course_id INTEGER, order_item_id INTEGER, transaction_id INTEGER, product_subscription_id INTEGER, starts_at TIMESTAMP, ends_at TIMESTAMP)");
