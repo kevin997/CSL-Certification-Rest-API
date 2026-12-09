@@ -17,6 +17,10 @@
 
 return [
     'email_enabled' => env('MARKETING_EMAIL_ENABLED', false),
+    // Platform campaigns must not re-enable legacy digests or retention sends.
+    'campaign_email_enabled' => env('MARKETING_CAMPAIGN_EMAIL_ENABLED', false),
+    'campaign_queue_connection' => env('MARKETING_CAMPAIGN_QUEUE_CONNECTION'),
+    'campaign_from_address' => env('MARKETING_CAMPAIGN_FROM_ADDRESS'),
     'campaign_mailer' => env('MARKETING_CAMPAIGN_MAILER'),
     'push_enabled' => env('MARKETING_PUSH_ENABLED', false),
 ];
