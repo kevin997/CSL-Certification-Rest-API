@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api\Auth;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\Mail\BootCampsResetMail;
+use Illuminate\Auth\EloquentUserProvider;
+use Illuminate\Auth\Passwords\PasswordBroker;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -65,7 +67,15 @@ class ForgotPasswordController extends Controller
             );
 
             try {
-                Password::sendResetLink($credentials, static fn (User $user, string $token) => $olkoo->send($user, $token));
+                // The default provider may re-map an address through the session's
+                // environment and bypass the membership filter. Reuse its token
+                // repository but resolve this already mapped address only once.
+                $broker = new PasswordBroker(
+                    Password::broker()->getRepository(),
+                    new EloquentUserProvider(app('hash'), User::class),
+                    app('events'),
+                );
+                $broker->sendResetLink($credentials, static fn (User $user, string $token) => $olkoo->send($user, $token));
             } catch (Throwable $exception) {
                 // The HTTP client exception may contain request data. Log only its type.
                 Log::warning('BootCamps password reset enqueue failed', ['type' => $exception::class]);
