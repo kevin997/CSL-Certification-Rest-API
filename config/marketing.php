@@ -17,6 +17,19 @@
 
 return [
     'email_enabled' => env('MARKETING_EMAIL_ENABLED', false),
+    // Platform campaigns must not re-enable legacy digests or retention sends.
+    'campaign_email_enabled' => env('MARKETING_CAMPAIGN_EMAIL_ENABLED', false),
+    'campaign_queue_connection' => env('MARKETING_CAMPAIGN_QUEUE_CONNECTION'),
+    'campaign_from_address' => env('MARKETING_CAMPAIGN_FROM_ADDRESS'),
     'campaign_mailer' => env('MARKETING_CAMPAIGN_MAILER'),
+    'campaign_smtp' => [
+        'transport' => 'smtp',
+        'scheme' => 'smtps',
+        'host' => env('OLKOO_MARKETING_SMTP_HOST'),
+        'port' => (int) env('OLKOO_MARKETING_SMTP_PORT', 465),
+        'username' => env('OLKOO_MARKETING_SMTP_USERNAME'),
+        'password' => env('OLKOO_MARKETING_SMTP_PASSWORD'),
+        'timeout' => 15,
+    ],
     'push_enabled' => env('MARKETING_PUSH_ENABLED', false),
 ];

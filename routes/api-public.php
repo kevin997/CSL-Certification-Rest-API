@@ -118,3 +118,5 @@ Route::post('/admin/token-login', [TokenController::class, 'createToken'])->midd
 
 // Marketing campaign one-click unsubscribe (signed link emailed with every campaign)
 Route::get('/marketing/unsubscribe/{user}', [MarketingUnsubscribeController::class, '__invoke'])->name('marketing.unsubscribe')->middleware('signed');
+Route::post('/marketing/email/one-click/{user}', [MarketingUnsubscribeController::class, 'platformOneClick'])
+    ->whereNumber('user')->name('marketing.unsubscribe.one-click')->middleware('signed');
