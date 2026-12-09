@@ -61,6 +61,19 @@ HTML;
         return response($html)->header('Content-Type', 'text/html');
     }
 
+    public function platformOneClick(Request $request, string $user): Response
+    {
+        // RFC 8058 provides this form value in the POST body, not the URL.
+        if ($request->request->getString('List-Unsubscribe') !== 'One-Click') {
+            abort(400);
+        }
+
+        User::query()->whereKey((int) $user)->where('marketing_opt_in', true)
+            ->update(['marketing_opt_in' => false]);
+
+        return response()->noContent()->header('Cache-Control', 'no-store');
+    }
+
     private function submissionFromReference(string $reference): ?SalesFormSubmission
     {
         try {
