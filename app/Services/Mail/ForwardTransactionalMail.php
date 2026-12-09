@@ -5,6 +5,7 @@ namespace App\Services\Mail;
 use App\Mail\OrderConfirmation;
 use App\Mail\WelcomeToEnvironment;
 use App\Models\Environment;
+use App\Models\EmailSuppression;
 use App\Models\EnvironmentUser;
 use App\Models\Order;
 use App\Models\User;
@@ -107,16 +108,20 @@ final class ForwardTransactionalMail
 
     private function insert(int $space, string $kind, int $id, string $email, Mailable $mail, int $ttl, string $host, ?string $proof = null): void
     {
-        $subject = $mail->envelope()->subject;
-        $html = (string) $mail->render();
+        // The HTTP relay bypasses Laravel's MessageSending suppression listener.
+        $suppressed = EmailSuppression::isSuppressed($email);
+        $payload = $suppressed ? null : Crypt::encryptString(json_encode([
+            'proof' => $proof, 'host' => $host,
+            'message' => [
+                'To' => $email, 'Subject' => $mail->envelope()->subject,
+                'HtmlBody' => (string) $mail->render(), 'ExpiresInSeconds' => $ttl,
+            ],
+        ], JSON_THROW_ON_ERROR));
         DB::table(self::TABLE)->upsert([[
             'environment_id' => $space, 'kind' => $kind, 'subject_id' => $id,
             'event_key' => (string) Str::uuid(),
-            'payload' => Crypt::encryptString(json_encode([
-                'proof' => $proof, 'host' => $host,
-                'message' => ['To' => $email, 'Subject' => $subject, 'HtmlBody' => $html, 'ExpiresInSeconds' => $ttl],
-            ], JSON_THROW_ON_ERROR)),
-            'status' => 'pending', 'retry_at' => now(),
+            'payload' => $payload,
+            'status' => $suppressed ? 'suppressed' : 'pending', 'retry_at' => now(),
             'expires_at' => now()->addMinutes($kind === 'setup' ? 5 : 1440),
             'created_at' => now(), 'updated_at' => now(),
         ]], ['environment_id', 'kind', 'subject_id'], ['subject_id']);
@@ -166,6 +171,11 @@ final class ForwardTransactionalMail
                 if (! $space || ! $this->enabled($space) || $data['host'] !== $space->primary_domain
                     || ! $this->currentRecipient($row, $message['To'], $data['proof'])) {
                     $finish('cancelled');
+                    continue;
+                }
+                // A new hard bounce may have arrived while this notification was queued.
+                if (EmailSuppression::isSuppressed($message['To'])) {
+                    $finish('suppressed');
                     continue;
                 }
                 $result = $this->submit($message, 'kursa-forward:'.$row->event_key);

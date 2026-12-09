@@ -8,6 +8,7 @@ use App\Listeners\CreateEnvironmentUserListener;
 use App\Listeners\SendOrderConfirmationEmail;
 use App\Mail\OrderConfirmation;
 use App\Models\Environment;
+use App\Models\EmailSuppression;
 use App\Models\Order;
 use App\Models\User;
 use App\Services\Mail\ForwardTransactionalMail;
@@ -138,6 +139,47 @@ final class ForwardTransactionalMailTest extends TestCase
         Http::assertNothingSent();
         $this->assertSame('cancelled', $this->row()->status);
         $this->assertNull($this->row()->payload);
+    }
+
+    public function test_existing_hard_bounce_keeps_only_a_dedup_tombstone_without_delivery(): void
+    {
+        Mail::fake();
+        Http::fake();
+        $user = User::factory()->create();
+        $space = $this->space($user);
+        $order = $this->order($user, $space);
+        EmailSuppression::recordHardBounce('Billing@Example.Test', '5.1.1', null, 'fixture', now());
+        $listener = new SendOrderConfirmationEmail;
+        $listener->handle(new OrderCompleted($order));
+
+        $this->assertSame('suppressed', $this->row()->status);
+        $this->assertNull($this->row()->payload);
+
+        EmailSuppression::query()->delete();
+        config(['olkoo_forward_mail.spaces' => []]);
+        $listener->handle(new OrderCompleted($order));
+        app(ForwardTransactionalMail::class)->drain();
+        $this->assertDatabaseCount('forward_transactional_mail', 1);
+        Mail::assertNothingOutgoing();
+        Http::assertNothingSent();
+    }
+
+    public function test_hard_bounce_added_after_checkout_prevents_relay_submission(): void
+    {
+        Mail::fake();
+        Http::fake();
+        $user = User::factory()->create();
+        $space = $this->space($user);
+        (new SendOrderConfirmationEmail)->handle(new OrderCompleted($this->order($user, $space)));
+        $this->assertSame('pending', $this->row()->status);
+        EmailSuppression::recordHardBounce('billing@example.test', '5.1.1', null, 'fixture', now());
+
+        app(ForwardTransactionalMail::class)->drain();
+
+        $this->assertSame('suppressed', $this->row()->status);
+        $this->assertNull($this->row()->payload);
+        Mail::assertNothingOutgoing();
+        Http::assertNothingSent();
     }
 
     private function row(): object
