@@ -17,5 +17,6 @@
 
 return [
     'email_enabled' => env('MARKETING_EMAIL_ENABLED', false),
+    'campaign_mailer' => env('MARKETING_CAMPAIGN_MAILER'),
     'push_enabled' => env('MARKETING_PUSH_ENABLED', false),
 ];

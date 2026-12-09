@@ -2,12 +2,11 @@
 
 namespace App\Console\Commands;
 
-use App\Mail\MarketingCampaignMail;
+use App\Jobs\DeliverMarketingCampaignEmail;
 use App\Models\MarketingMessage;
 use App\Models\User;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 
 /**
  * Sends the oldest pending email-campaign marketing message to opted-in
@@ -22,7 +21,9 @@ class SendEmailCampaignCommand extends Command
 
     public function handle(): int
     {
-        if (! config('marketing.email_enabled')) {
+        $mailer = config('marketing.campaign_mailer');
+        if (! config('marketing.email_enabled') || ! is_string($mailer) || $mailer === ''
+            || $mailer === config('mail.default') || ! is_array(config('mail.mailers.'.$mailer))) {
             $this->info('Marketing email is disabled — campaign emails are paused.');
 
             return self::SUCCESS;
@@ -63,9 +64,7 @@ class SendEmailCampaignCommand extends Command
                         return false;
                     }
 
-                    Mail::to($user->email)->queue(
-                        new MarketingCampaignMail((string) $message->email_subject, $emailHtml, $user)
-                    );
+                    DeliverMarketingCampaignEmail::dispatch($message->id, $user->id, (string) $message->email_subject, $emailHtml);
 
                     $sent++;
 
