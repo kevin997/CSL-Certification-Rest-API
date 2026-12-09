@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Marketing;
 
+use App\Jobs\DeliverMarketingCampaignEmail;
 use App\Mail\MarketingCampaignMail;
 use App\Mail\WelcomeToEnvironment;
 use App\Models\Environment;
@@ -10,6 +11,7 @@ use App\Models\Order;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -51,7 +53,11 @@ class MarketingEmailDisabledTest extends TestCase
 
     public function test_email_campaigns_send_again_when_the_flag_is_enabled(): void
     {
-        config(['marketing.email_enabled' => true]);
+        config([
+            'marketing.email_enabled' => true,
+            'marketing.campaign_mailer' => 'isolated-campaign-test',
+            'mail.mailers.isolated-campaign-test' => ['transport' => 'array'],
+        ]);
 
         $owner = User::factory()->create([
             'email_verified_at' => now(),
@@ -69,11 +75,36 @@ class MarketingEmailDisabledTest extends TestCase
             'status' => MarketingMessage::STATUS_PENDING,
         ]);
 
-        Mail::fake();
+        Queue::fake();
 
         $this->artisan('kursa:send-email-campaign')->assertSuccessful();
 
-        Mail::assertQueued(MarketingCampaignMail::class, fn (MarketingCampaignMail $mail) => $mail->hasTo($owner->email));
+        Queue::assertPushed(DeliverMarketingCampaignEmail::class, fn ($job) => $job->userId === $owner->id);
+    }
+
+    public function test_campaign_worker_rechecks_consent_and_claims_each_recipient_only_once(): void
+    {
+        config([
+            'marketing.email_enabled' => true,
+            'marketing.campaign_mailer' => 'isolated-campaign-test',
+            'mail.mailers.isolated-campaign-test' => ['transport' => 'array'],
+        ]);
+        $owner = User::factory()->create(['email_verified_at' => now(), 'marketing_opt_in' => true]);
+        Environment::factory()->create(['owner_id' => $owner->id]);
+
+        Mail::fake();
+        $job = new DeliverMarketingCampaignEmail(42, $owner->id, 'Campaign', '<p>Body</p>');
+        $owner->forceFill(['marketing_opt_in' => false])->save();
+        $job->handle();
+        Mail::assertNothingOutgoing();
+        $this->assertDatabaseCount('platform_campaign_email_attempts', 0);
+
+        $owner->forceFill(['marketing_opt_in' => true])->save();
+        $job->handle();
+        $job->handle();
+
+        Mail::assertSentCount(1);
+        $this->assertDatabaseCount('platform_campaign_email_attempts', 1);
     }
 
     public function test_weekly_digests_are_skipped_while_marketing_email_is_disabled(): void
