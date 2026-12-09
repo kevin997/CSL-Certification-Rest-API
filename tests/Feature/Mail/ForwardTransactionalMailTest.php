@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Password;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 final class ForwardTransactionalMailTest extends TestCase
@@ -54,6 +55,56 @@ final class ForwardTransactionalMailTest extends TestCase
             $this->assertNull($this->row()->payload);
             config(['olkoo_forward_mail.spaces' => []]);
             $listener->handle(new OrderCompleted($order));
+            Mail::assertNothingOutgoing();
+        });
+    }
+
+    public function test_paused_rows_do_not_block_the_active_batch_and_still_expire(): void
+    {
+        Mail::fake();
+        Http::fake(['https://relay.example.test/email' => Http::response(
+            ['ErrorCode' => 0, 'MessageID' => '345c7e44-860c-43e2-8005-36d1d337fd62'], 202
+        )]);
+        Http::preventStrayRequests();
+        $this->withRelay(function (): void {
+            $owner = User::factory()->create();
+            $paused = $this->space($owner);
+            $active = Environment::factory()->create([
+                'owner_id' => $owner->id, 'is_active' => true,
+                'primary_domain' => 'active-training.example.test', 'domain_verified_at' => now(),
+            ]);
+            $table = DB::table('forward_transactional_mail');
+            for ($id = 1; $id <= 10; $id++) {
+                $table->insert([
+                    'environment_id' => $paused->id, 'kind' => 'order', 'subject_id' => $id,
+                    'event_key' => (string) Str::uuid(), 'status' => 'pending', 'payload' => 'paused',
+                    'retry_at' => now()->subSecond(), 'expires_at' => now()->addMinute(),
+                    'created_at' => now(), 'updated_at' => now(),
+                ]);
+            }
+            config(['olkoo_forward_mail.spaces' => [(string) $active->id, '0'.$paused->id, $paused->id.'x']]);
+
+            $order = $this->order($owner, $active);
+            $listener = new SendOrderConfirmationEmail;
+            $listener->handle(new OrderCompleted($order));
+            $relay = app(ForwardTransactionalMail::class);
+            $relay->drain();
+            $relay->drain();
+
+            Http::assertSentCount(1);
+            $this->assertDatabaseHas('forward_transactional_mail', [
+                'environment_id' => $active->id, 'status' => 'accepted',
+            ]);
+            $pausedRows = (clone $table)->where('environment_id', $paused->id);
+            $this->assertSame(10, (clone $pausedRows)->where('status', 'pending')->where('payload', 'paused')->count());
+
+            config(['olkoo_forward_mail.spaces' => []]);
+            $listener->handle(new OrderCompleted($order));
+            $this->travel(2)->minutes();
+            $relay->drain();
+
+            $this->assertSame(10, (clone $pausedRows)->where('status', 'expired')->whereNull('payload')->count());
+            Http::assertSentCount(1);
             Mail::assertNothingOutgoing();
         });
     }
