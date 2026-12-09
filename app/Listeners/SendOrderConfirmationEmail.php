@@ -4,6 +4,7 @@ namespace App\Listeners;
 
 use App\Events\OrderCompleted;
 use App\Mail\OrderConfirmation;
+use App\Services\Mail\ForwardTransactionalMail;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Facades\Log;
@@ -37,13 +38,20 @@ class SendOrderConfirmationEmail implements ShouldQueue
             // Load the order with its items and product relationships to prevent null reference errors
             $order = $event->order->load(['items.product']);
             
+            $forward = app(ForwardTransactionalMail::class);
+            if ($forward->routesOrder($order)) {
+                $forward->stageOrder($order);
+
+                return;
+            }
+
             Mail::to($order->billing_email)->send(new OrderConfirmation($order));
-            Log::info("Order confirmation email sent to {$order->billing_email} for order {$order->id}");
+            Log::info('Order confirmation email queued', ['order_id' => $order->id]);
         } catch (\Exception $e) {
-            Log::error("Failed to send order confirmation email for order {$event->order->id}: {$e->getMessage()}");
+            Log::error('Order confirmation email staging failed', ['order_id' => $event->order->id, 'type' => $e::class]);
             
             // Rethrow the exception to trigger a retry if needed
-            throw $e;
+            throw new \RuntimeException('Order confirmation email staging failed.');
         }
     }
 
@@ -52,6 +60,6 @@ class SendOrderConfirmationEmail implements ShouldQueue
      */
     public function failed(OrderCompleted $event, \Throwable $exception): void
     {
-        Log::error("Failed to send order confirmation email after multiple attempts for order {$event->order->id}: {$exception->getMessage()}");
+        Log::error('Order confirmation email staging exhausted retries', ['order_id' => $event->order->id, 'type' => $exception::class]);
     }
 }
