@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Jobs\DeliverMarketingCampaignEmail;
 use App\Models\MarketingMessage;
 use App\Models\User;
+use App\Services\Mail\PlatformCampaignTransport;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
 
@@ -21,9 +22,7 @@ class SendEmailCampaignCommand extends Command
 
     public function handle(): int
     {
-        $mailer = config('marketing.campaign_mailer');
-        if (! config('marketing.email_enabled') || ! is_string($mailer) || $mailer === ''
-            || $mailer === config('mail.default') || ! is_array(config('mail.mailers.'.$mailer))) {
+        if (! PlatformCampaignTransport::enabled()) {
             $this->info('Marketing email is disabled — campaign emails are paused.');
 
             return self::SUCCESS;
