@@ -312,3 +312,7 @@ Schedule::call(static function (): void {
 })->name('subscription-tier-intent-prune')->everyFifteenMinutes()->onOneServer()->withoutOverlapping();
 
 Schedule::command(\App\Console\Commands\AttachVercelDomains::class)->everyFiveMinutes()->onOneServer()->withoutOverlapping(10)->runInBackground();
+
+// Bounded durable submissions; the outbox owns retry timing and transport idempotency.
+Schedule::call(static fn () => app(\App\Services\Mail\ForwardTransactionalMail::class)->drain())
+    ->name('kursa-forward-transactional-mail')->everyMinute()->withoutOverlapping(2);

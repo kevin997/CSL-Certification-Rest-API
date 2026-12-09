@@ -10,11 +10,13 @@ use App\Models\EnvironmentUser;
 use App\Models\User;
 use App\Notifications\EnvironmentAccountCreated;
 use App\Services\Auth\PasswordSetupLinkService;
+use App\Services\Mail\ForwardTransactionalMail;
 use App\Services\TelegramService;
 use App\Support\PhoneNumber;
 use Carbon\Carbon;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 
@@ -45,6 +47,39 @@ class CreateEnvironmentUserListener implements ShouldQueue
      */
     public function handle(UserCreatedDuringCheckout $event): void
     {
+        $forward = app(ForwardTransactionalMail::class);
+        $useForwardSetup = $event->passwordSetupRequired && $forward->enabled($event->environment);
+        if ($useForwardSetup) {
+            $url = DB::transaction(function () use ($event, $forward): ?string {
+                $user = User::whereKey($event->user->id)->lockForUpdate()->firstOrFail();
+                $space = Environment::findOrFail($event->environment->id);
+                if (EnvironmentUser::where('user_id', $user->id)->where('environment_id', $space->id)->exists()) {
+                    return null;
+                }
+
+                $membership = new EnvironmentUser;
+                $membership->environment_id = $space->id;
+                $membership->user_id = $user->id;
+                $membership->role = 'learner';
+                $membership->permissions = [];
+                $membership->joined_at = Carbon::now();
+                $membership->use_environment_credentials = false;
+                $membership->is_account_setup = false;
+                $membership->save();
+
+                return $forward->stageSetup($user, $space, app(PasswordSetupLinkService::class));
+            }, 3);
+            if ($url) {
+                $this->sendPasswordSetupWhatsApp($event->user->fresh(), $url);
+            }
+
+            if (is_string($url)) {
+                $this->notifyAccountCreated($event);
+            }
+
+            return;
+        }
+
         // Check if the user already has an environment user record for this environment
         $existingRecord = EnvironmentUser::where('user_id', $event->user->id)
             ->where('environment_id', $event->environment->id)
@@ -79,7 +114,12 @@ class CreateEnvironmentUserListener implements ShouldQueue
             $this->sendPasswordSetupWhatsApp($event->user, $passwordSetupUrl);
         }
 
-        // Dispatch telegram notification (without password)
+        $this->notifyAccountCreated($event);
+    }
+
+    private function notifyAccountCreated(UserCreatedDuringCheckout $event): void
+    {
+        // Dispatch telegram notification (without password).
         $notification = new EnvironmentAccountCreated(
             $event->user,
             $event->environment,

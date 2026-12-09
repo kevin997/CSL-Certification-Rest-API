@@ -24,6 +24,8 @@ services:
     restart: unless-stopped
     environment:
       CONTAINER_ROLE: app
+      KURSA_OLKOO_FORWARD_MAIL_SPACES: ${KURSA_OLKOO_FORWARD_MAIL_SPACES:-}
+      KURSA_OLKOO_FORWARD_MAIL_STARTS_AT: ${KURSA_OLKOO_FORWARD_MAIL_STARTS_AT:-}
       KURSA_OLKOO_MAIL_BOOTCAMPS_RESET: ${KURSA_OLKOO_MAIL_BOOTCAMPS_RESET:-false}
       KURSA_OLKOO_MAIL_ENDPOINT: ${KURSA_OLKOO_MAIL_ENDPOINT:-}
       # Temporary course access remains dark unless explicitly configured for a verified pilot.
@@ -110,6 +112,9 @@ services:
     restart: unless-stopped
     environment:
       CONTAINER_ROLE: worker
+      KURSA_OLKOO_FORWARD_MAIL_SPACES: ${KURSA_OLKOO_FORWARD_MAIL_SPACES:-}
+      KURSA_OLKOO_FORWARD_MAIL_STARTS_AT: ${KURSA_OLKOO_FORWARD_MAIL_STARTS_AT:-}
+      KURSA_OLKOO_MAIL_ENDPOINT: ${KURSA_OLKOO_MAIL_ENDPOINT:-}
       VERCEL_TOKEN: ${VERCEL_TOKEN:-}
       KURSA_MANUAL_SUBSCRIPTION_CHECKOUT: ${KURSA_MANUAL_SUBSCRIPTION_CHECKOUT:-true}
       # Keep licence gates active on redeploy; explicit environment values can override.
@@ -135,6 +140,8 @@ services:
       PAID_GOOGLE_DRIVE_CREDENTIALS_BASE64: ${PAID_GOOGLE_DRIVE_CREDENTIALS_BASE64:-}
     secrets:
       - academy_whatsapp_key
+      - olkoo_mail_ca
+      - olkoo_mail_token
     # The image healthcheck curls a web port this container does not serve, so
     # check the work instead. Not supervisord itself: it stays up and reports
     # healthy with zero programs configured, which is exactly how this container
