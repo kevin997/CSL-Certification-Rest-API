@@ -24,6 +24,8 @@ services:
     restart: unless-stopped
     environment:
       CONTAINER_ROLE: app
+      KURSA_OLKOO_MAIL_BOOTCAMPS_RESET: ${KURSA_OLKOO_MAIL_BOOTCAMPS_RESET:-false}
+      KURSA_OLKOO_MAIL_ENDPOINT: ${KURSA_OLKOO_MAIL_ENDPOINT:-}
       # Temporary course access remains dark unless explicitly configured for a verified pilot.
       KURSA_TEMPORARY_COURSE_ACCESS_ENABLED: ${KURSA_TEMPORARY_COURSE_ACCESS_ENABLED:-false}
       KURSA_TEMPORARY_COURSE_ACCESS_HOST: ${KURSA_TEMPORARY_COURSE_ACCESS_HOST:-}
@@ -58,6 +60,8 @@ services:
       PAID_GOOGLE_DRIVE_CREDENTIALS_BASE64: ${PAID_GOOGLE_DRIVE_CREDENTIALS_BASE64:-}
     secrets:
       - academy_whatsapp_key
+      - olkoo_mail_ca
+      - olkoo_mail_token
     ports:
       - "${APP_HOST_PORT:-8080}:80"
     networks:
@@ -198,3 +202,8 @@ volumes:
 secrets:
   academy_whatsapp_key:
     file: /opt/kursa-academy-whatsapp/api-key
+
+  olkoo_mail_ca:
+    file: ${KURSA_OLKOO_MAIL_CA_HOST_FILE:-/dev/null}
+  olkoo_mail_token:
+    file: ${KURSA_OLKOO_MAIL_TOKEN_HOST_FILE:-/dev/null}
