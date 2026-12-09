@@ -35,7 +35,24 @@ final class ForwardTransactionalMail
 
     private function enrolled(int $spaceId): bool
     {
-        return in_array((string) $spaceId, config('olkoo_forward_mail.spaces', []), true);
+        return in_array($spaceId, $this->enrolledSpaceIds(), true);
+    }
+
+    /** @return list<int> */
+    private function enrolledSpaceIds(): array
+    {
+        $ids = [];
+        foreach ((array) config('olkoo_forward_mail.spaces', []) as $value) {
+            if (! is_string($value) || ! ctype_digit($value)) {
+                continue;
+            }
+            $id = (int) $value;
+            if ($id > 0 && (string) $id === $value) {
+                $ids[$id] = $id;
+            }
+        }
+
+        return array_values($ids);
     }
 
     public function routesOrder(Order $order): bool
@@ -152,7 +169,16 @@ final class ForwardTransactionalMail
         DB::table(self::TABLE)->where('status', 'pending')->where('expires_at', '<=', now())
             ->update(['status' => 'expired', 'payload' => null, 'updated_at' => now()]);
 
-        foreach (DB::table(self::TABLE)->where('status', 'pending')->where('retry_at', '<=', now())->orderBy('id')->limit(10)->get() as $row) {
+        $spaceIds = $this->enrolledSpaceIds();
+        if ($spaceIds === []) {
+            return;
+        }
+
+        // A paused space must not consume another space's batch slots.
+        $due = DB::table(self::TABLE)->where('status', 'pending')->whereIn('environment_id', $spaceIds)
+            ->where('retry_at', '<=', now())->orderBy('id')->limit(10)->get();
+
+        foreach ($due as $row) {
             if (! $this->enrolled((int) $row->environment_id)) {
                 continue;
             }

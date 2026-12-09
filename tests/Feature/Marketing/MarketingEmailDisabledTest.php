@@ -82,6 +82,37 @@ class MarketingEmailDisabledTest extends TestCase
         Queue::assertPushed(DeliverMarketingCampaignEmail::class, fn ($job) => $job->userId === $owner->id);
     }
 
+    public function test_campaign_limit_can_only_be_used_in_dry_run(): void
+    {
+        config([
+            'marketing.email_enabled' => true,
+            'marketing.campaign_mailer' => 'isolated-campaign-test',
+            'mail.mailers.isolated-campaign-test' => ['transport' => 'array'],
+        ]);
+        $owner = User::factory()->create(['email_verified_at' => now(), 'marketing_opt_in' => true]);
+        Environment::factory()->create(['owner_id' => $owner->id]);
+
+        $campaign = MarketingMessage::create([
+            'channel' => MarketingMessage::CHANNEL_EMAIL,
+            'title' => 'Limited campaign',
+            'body' => 'Body',
+            'email_subject' => 'Limited campaign',
+            'email_html' => '<p>Body</p>',
+            'hash' => Str::random(40),
+            'status' => MarketingMessage::STATUS_PENDING,
+        ]);
+        Queue::fake();
+
+        $this->artisan('kursa:send-email-campaign', ['--limit' => '1'])->assertExitCode(1);
+        $this->artisan('kursa:send-email-campaign', ['--limit' => '1', '--dry-run' => true])
+            ->expectsOutput("[dry-run] Would send campaign #{$campaign->id} (Limited campaign) to 1 recipient(s).")
+            ->assertSuccessful();
+
+        Queue::assertNothingPushed();
+        $this->assertSame(MarketingMessage::STATUS_PENDING, $campaign->fresh()->status);
+        $this->assertNull($campaign->fresh()->sent_at);
+    }
+
     public function test_campaign_worker_rechecks_consent_and_claims_each_recipient_only_once(): void
     {
         config([
