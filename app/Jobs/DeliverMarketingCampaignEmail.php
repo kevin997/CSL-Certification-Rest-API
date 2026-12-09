@@ -3,7 +3,9 @@
 namespace App\Jobs;
 
 use App\Mail\MarketingCampaignMail;
+use App\Models\EmailSuppression;
 use App\Models\User;
+use App\Services\Mail\PlatformCampaignTransport;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -19,13 +21,15 @@ class DeliverMarketingCampaignEmail implements ShouldQueue, ShouldBeEncrypted
         public int $userId,
         public string $subject,
         public string $html,
-    ) {}
+    ) {
+        $this->onQueue(PlatformCampaignTransport::QUEUE)->onConnection(PlatformCampaignTransport::connection());
+    }
 
     public function handle(): void
     {
-        $mailer = config('marketing.campaign_mailer');
-        if (! config('marketing.email_enabled') || ! is_string($mailer) || $mailer === ''
-            || $mailer === config('mail.default') || ! is_array(config('mail.mailers.'.$mailer))) {
+        if (! PlatformCampaignTransport::enabled()
+            || $this->queue !== PlatformCampaignTransport::QUEUE
+            || $this->connection !== PlatformCampaignTransport::connection()) {
             return;
         }
 
@@ -35,7 +39,7 @@ class DeliverMarketingCampaignEmail implements ShouldQueue, ShouldBeEncrypted
             ->where('marketing_opt_in', true)
             ->first();
 
-        if (! $user) {
+        if (! $user || ! filter_var($user->email, FILTER_VALIDATE_EMAIL) || EmailSuppression::isSuppressed($user->email)) {
             return;
         }
 
@@ -51,6 +55,6 @@ class DeliverMarketingCampaignEmail implements ShouldQueue, ShouldBeEncrypted
             return;
         }
 
-        Mail::mailer($mailer)->sendNow((new MarketingCampaignMail($this->subject, $this->html, $user))->to($user->email));
+        Mail::mailer(PlatformCampaignTransport::MAILER)->sendNow((new MarketingCampaignMail($this->subject, $this->html, $user))->to($user->email));
     }
 }
