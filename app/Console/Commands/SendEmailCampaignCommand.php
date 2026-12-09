@@ -29,6 +29,14 @@ class SendEmailCampaignCommand extends Command
             return self::SUCCESS;
         }
 
+        $dryRun = (bool) $this->option('dry-run');
+        $limit = $this->option('limit');
+        if (! $dryRun && $limit !== null) {
+            $this->error('--limit requires --dry-run; no recipients were queued.');
+
+            return self::FAILURE;
+        }
+
         $message = MarketingMessage::nextFor(MarketingMessage::CHANNEL_EMAIL);
 
         if (! $message) {
@@ -43,10 +51,9 @@ class SendEmailCampaignCommand extends Command
             ->where('marketing_opt_in', true)
             ->distinct();
 
-        $limit = $this->option('limit') !== null ? max(0, (int) $this->option('limit')) : null;
-
-        if ($this->option('dry-run')) {
-            $count = $limit !== null ? min($limit, $audience->count()) : $audience->count();
+        if ($dryRun) {
+            $audienceCount = $audience->count();
+            $count = $limit !== null ? min(max(0, (int) $limit), $audienceCount) : $audienceCount;
             $this->info("[dry-run] Would send campaign #{$message->id} ({$message->email_subject}) to {$count} recipient(s).");
 
             return self::SUCCESS;
@@ -55,22 +62,12 @@ class SendEmailCampaignCommand extends Command
         $emailHtml = str_replace('{{cta_url}}', (string) config('services.retention.links.panel'), (string) $message->email_html);
 
         $sent = 0;
-        $remaining = $limit;
 
         try {
-            $audience->chunkById(100, function ($users) use ($message, $emailHtml, &$sent, &$remaining) {
+            $audience->chunkById(100, function ($users) use ($message, $emailHtml, &$sent) {
                 foreach ($users as $user) {
-                    if ($remaining !== null && $remaining <= 0) {
-                        return false;
-                    }
-
                     DeliverMarketingCampaignEmail::dispatch($message->id, $user->id, (string) $message->email_subject, $emailHtml);
-
                     $sent++;
-
-                    if ($remaining !== null) {
-                        $remaining--;
-                    }
                 }
             });
 
