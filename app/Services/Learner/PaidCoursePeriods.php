@@ -9,8 +9,13 @@ final class PaidCoursePeriods
 {
     public function allowsTemplate(int $space, int $user, int $template, ?int $course = null): bool
     {
+        return $this->endsAt($space, $user, $template, $course) !== null;
+    }
+
+    public function endsAt(int $space, int $user, int $template, ?int $course = null): ?int
+    {
         $now = now();
-        return DB::table('paid_course_periods as pp')
+        $end = DB::table('paid_course_periods as pp')
             ->join('product_subscriptions as s', 's.id', '=', 'pp.product_subscription_id')
             ->join('courses as c', 'c.id', '=', 'pp.course_id')
             ->join('order_items as i', 'i.id', '=', 'pp.order_item_id')
@@ -27,6 +32,8 @@ final class PaidCoursePeriods
             ->where('o.status', 'completed')->where('t.status', 'completed')
             ->whereNotNull('t.verified_at')->whereNotNull('t.paid_at')->whereNull('t.refunded_at')
             ->whereNull('t.deleted_at')->whereNull('i.deleted_at')->whereNull('o.deleted_at')->whereNull('c.deleted_at')
-            ->where('pp.starts_at', '<=', $now)->where('pp.ends_at', '>', $now)->exists();
+            ->where('pp.starts_at', '<=', $now)->where('pp.ends_at', '>', $now)->max('pp.ends_at');
+
+        return $end === null ? null : \Illuminate\Support\Carbon::parse($end)->getTimestamp();
     }
 }
