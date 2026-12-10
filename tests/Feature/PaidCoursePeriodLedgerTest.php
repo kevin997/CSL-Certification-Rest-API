@@ -71,7 +71,19 @@ final class PaidCoursePeriodLedgerTest extends TestCase
         $this->travelTo($end->copy()->subSecond());
         $url = '/__test_paid_course/'.$c.'?environment_id='.$e->id;
         $this->getJson($url)->assertOk();
+        $deadline = $policy->accessDeadline($u, $e->id, $t, $c);
+        $this->assertSame($end->timestamp, $deadline);
+        config(['services.bunny_stream.token_auth_key' => 'test-only', 'services.bunny_stream.cdn_hostname' => 'test.invalid']);
+        $bunny = app(\App\Services\BunnyStreamService::class);
+        $this->assertSame($end->timestamp, $bunny->signedPlaylistUrl('test-video', notAfter: $deadline)['expires']);
+        $this->assertSame(now()->timestamp + 14400, $bunny->signedPlaylistUrl('test-video')['expires']);
         $this->travelTo($end);
+        try {
+            $bunny->signedPlaylistUrl('test-video', notAfter: $deadline);
+            $this->fail('An expired period cannot sign playback.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $ex) {
+            $this->assertSame(403, $ex->getStatusCode());
+        }
         $this->getJson($url)->assertForbidden()->assertJsonPath('code', 'subscription_renewal_required');
         $item = DB::table('order_items')->where('order_id', $o->id)->first();
         $renew = Order::withoutGlobalScopes()->create(['environment_id'=>$e->id,'user_id'=>$u->id,

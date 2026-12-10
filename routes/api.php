@@ -145,6 +145,8 @@ Route::middleware('auth:sanctum')->post('/broadcasting/auth', function (Request 
 });
 
 // Health check endpoint for monitoring and deployment verification
+require __DIR__.'/temporary-course-access.php';
+
 Route::get('/health', function () {
     return response()->json([
         'status' => 'ok',
@@ -1154,6 +1156,8 @@ Route::middleware(['auth:sanctum', 'environment.required'])->group(function () {
 });
 
 // Payment Routes
+Route::post('/webhooks/flutterwave/{environment}', \App\Http\Controllers\Api\FlutterwaveWebhookController::class)
+    ->whereNumber('environment')->middleware('throttle:120,1');
 Route::post('/payments/paystack/sandbox/{transaction}/start', [\App\Http\Controllers\Api\PaystackNigeriaController::class, 'start'])
     ->whereNumber('transaction')->middleware(['auth:sanctum', 'environment.required', 'throttle:20,1']);
 Route::group(['prefix' => 'payments'], function () {
@@ -1434,6 +1438,10 @@ Route::middleware(['auth:sanctum'])->prefix('admin')->group(function () {
 
 // Instructor API Endpoints for Earnings and Withdrawals
 Route::middleware(['auth:sanctum', 'environment.required', 'academy.staff'])->prefix('instructor')->group(function () {
+    Route::get('/domain-attachments', [\App\Http\Controllers\Api\InstructorDomainAttachmentsController::class, 'index']);
+    Route::post('/domain-attachments', [\App\Http\Controllers\Api\InstructorDomainAttachmentsController::class, 'store'])->middleware('throttle:12,1');
+    Route::get('/domains', \App\Http\Controllers\Api\InstructorDomainsController::class);
+
     // Earnings Management
     Route::prefix('earnings')->group(function () {
         Route::get('/', [EarningsController::class, 'index']);

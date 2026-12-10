@@ -27,7 +27,10 @@ final class CourseProductPlanController extends Controller
         abort_unless($context?->environment?->isDomainLive() && (int) $context->environment->id === $environmentId, 404);
         $product = Product::query()->where('environment_id', $environmentId)->where('status', 'active')->where('is_subscription', true)->findOrFail($productId);
 
-        return response()->json(['data' => ['plans' => CourseProductPlan::where('product_id', $productId)->where('active', true)->orderBy('id')->get(), 'checkout_enabled' => $this->ready($product)]])->header('Cache-Control', 'private, no-store');
+        $plans = CourseProductPlan::where('product_id', $productId)->where('active', true)->orderBy('id')->get();
+        $requiresPlan = $plans->isNotEmpty() || DB::table('order_items')->where('product_id', $productId)
+            ->whereNotNull('course_product_plan_id')->exists();
+        return response()->json(['data' => ['plans' => $plans, 'requires_plan' => $requiresPlan, 'checkout_enabled' => $plans->isNotEmpty() && $this->ready($product)]])->header('Cache-Control', 'private, no-store');
     }
 
     private function owned(Request $request, int $productId)

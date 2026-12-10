@@ -48,6 +48,7 @@ class InstructorRouteAuthorizationTest extends TestCase
             '/analytics/environment/overview',
             '/analytics/financial-widgets',
             '/analytics/traffic-widgets',
+            '/instructor/domains',
             '/instructor/earnings/stats',
             '/chat/instructor/discussions',
             '/sales-forms',
@@ -75,6 +76,43 @@ class InstructorRouteAuthorizationTest extends TestCase
             ->getJson('https://'.self::HOST.'/api/dashboard')
             ->assertForbidden()
             ->assertJsonPath('code', 'academy_staff_required');
+    }
+
+    public function test_domains_are_read_only_and_scoped_to_staff_in_the_resolved_space(): void
+    {
+        $owner = User::factory()->create(['role' => 'company_teacher']);
+        $academy = $this->academy($owner);
+        $academy->update(['additional_domains' => ['classes.example.org']]);
+        $other = Environment::factory()->create(['primary_domain' => 'other.example.test']);
+        $this->actingAs($owner)->withSession(['current_environment_id' => $academy->id]);
+        $url = 'https://'.self::HOST.'/api/instructor/domains';
+        $this->getJson($url.'?environment_id='.$other->id)
+            ->assertOk()->assertJsonPath('data', [
+                'primary_domain' => self::HOST,
+                'primary_verified' => true,
+                'additional_domains' => ['classes.example.org'],
+                'fallback_url' => null,
+            ]);
+        $this->postJson($url, ['primary_domain' => 'new.example.test'])->assertStatus(405);
+        $this->withSession(['current_environment_id' => $other->id])
+            ->getJson('https://other.example.test/api/instructor/domains')
+            ->assertForbidden()->assertJsonMissingPath('data');
+    }
+
+    public function test_unverified_domain_exposes_the_existing_shared_fallback(): void
+    {
+        config(['tenancy.shared_host' => 'app.getkursa.space']);
+        $owner = User::factory()->create(['role' => 'company_teacher']);
+        $academy = $this->academy($owner);
+        $academy->update(['domain_verified_at' => null]);
+
+        $this->actingAs($owner)->withSession(['current_environment_id' => $academy->id])
+            ->getJson('https://'.self::HOST.'/api/instructor/domains')
+            ->assertOk()
+            ->assertHeader('Cache-Control', 'no-store, private')
+            ->assertJsonPath('data.primary_domain', self::HOST)
+            ->assertJsonPath('data.primary_verified', false)
+            ->assertJsonPath('data.fallback_url', 'https://app.getkursa.space/?environment_id='.$academy->id);
     }
 
     public function test_staff_lookup_cannot_read_a_profile_outside_their_academy(): void

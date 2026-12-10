@@ -2,12 +2,12 @@
 
 namespace App\Console\Commands;
 
-use App\Mail\MarketingCampaignMail;
+use App\Jobs\DeliverMarketingCampaignEmail;
 use App\Models\MarketingMessage;
 use App\Models\User;
+use App\Services\Mail\PlatformCampaignTransport;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 
 /**
  * Sends the oldest pending email-campaign marketing message to opted-in
@@ -22,10 +22,18 @@ class SendEmailCampaignCommand extends Command
 
     public function handle(): int
     {
-        if (! config('marketing.email_enabled')) {
+        if (! PlatformCampaignTransport::enabled()) {
             $this->info('Marketing email is disabled — campaign emails are paused.');
 
             return self::SUCCESS;
+        }
+
+        $dryRun = (bool) $this->option('dry-run');
+        $limit = $this->option('limit');
+        if (! $dryRun && $limit !== null) {
+            $this->error('--limit requires --dry-run; no recipients were queued.');
+
+            return self::FAILURE;
         }
 
         $message = MarketingMessage::nextFor(MarketingMessage::CHANNEL_EMAIL);
@@ -42,10 +50,9 @@ class SendEmailCampaignCommand extends Command
             ->where('marketing_opt_in', true)
             ->distinct();
 
-        $limit = $this->option('limit') !== null ? max(0, (int) $this->option('limit')) : null;
-
-        if ($this->option('dry-run')) {
-            $count = $limit !== null ? min($limit, $audience->count()) : $audience->count();
+        if ($dryRun) {
+            $audienceCount = $audience->count();
+            $count = $limit !== null ? min(max(0, (int) $limit), $audienceCount) : $audienceCount;
             $this->info("[dry-run] Would send campaign #{$message->id} ({$message->email_subject}) to {$count} recipient(s).");
 
             return self::SUCCESS;
@@ -54,24 +61,12 @@ class SendEmailCampaignCommand extends Command
         $emailHtml = str_replace('{{cta_url}}', (string) config('services.retention.links.panel'), (string) $message->email_html);
 
         $sent = 0;
-        $remaining = $limit;
 
         try {
-            $audience->chunkById(100, function ($users) use ($message, $emailHtml, &$sent, &$remaining) {
+            $audience->chunkById(100, function ($users) use ($message, $emailHtml, &$sent) {
                 foreach ($users as $user) {
-                    if ($remaining !== null && $remaining <= 0) {
-                        return false;
-                    }
-
-                    Mail::to($user->email)->queue(
-                        new MarketingCampaignMail((string) $message->email_subject, $emailHtml, $user)
-                    );
-
+                    DeliverMarketingCampaignEmail::dispatch($message->id, $user->id, (string) $message->email_subject, $emailHtml);
                     $sent++;
-
-                    if ($remaining !== null) {
-                        $remaining--;
-                    }
                 }
             });
 

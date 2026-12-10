@@ -26,17 +26,19 @@ use App\Services\MetaConversionsService;
 use App\Services\OrderService;
 use App\Services\PaymentGateways\PaymentGatewayFactory;
 use App\Services\PaymentGateways\TaraMoneyGateway;
+use App\Services\PaymentGateways\FlutterwaveSpaceCheckout;
 use App\Services\Payments\PaymentGatewayResolver;
 use App\Services\PaymentService;
+use App\Services\Subscriptions\PlanCheckoutGate;
 use App\Services\Tax\TaxZoneService;
 use App\Services\TelegramService;
 use App\Support\Sales\SalesFormCheckoutToken;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 // Response::HTTP_* is used at four sites below and was never imported: PHP
 // resolved App\Http\Controllers\Api\Response, so the 422 branch threw an Error
 // -- not an Exception, so the catch below missed it -- and the graceful refusal
 // surfaced as a 500.
+use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -1506,6 +1508,8 @@ class StorefrontController extends Controller
             ->where('status', true)
             ->orderBy('sort_order')
             ->get()
+            ->filter(fn (PaymentGatewaySetting $gateway) => $this->gatewaySupportsCheckout($request, $environment, $gateway))
+            ->values()
             ->map(function (PaymentGatewaySetting $method) {
                 return [
                     'id' => $method->id,
@@ -1560,10 +1564,19 @@ class StorefrontController extends Controller
             ->whereNotIn('code', $excludeGateways)
             ->orderBy('sort_order')
             ->get()
+            ->filter(fn (PaymentGatewaySetting $gateway) => $this->gatewaySupportsCheckout($request, $environment, $gateway))
             ->map(fn (PaymentGatewaySetting $gateway) => $this->publicGatewayPayload($gateway))
             ->values();
 
         return response()->json(['data' => $gateways]);
+    }
+
+    private function gatewaySupportsCheckout(Request $request, Environment $environment, PaymentGatewaySetting $gateway): bool
+    {
+        return $gateway->code !== FlutterwaveSpaceCheckout::CODE
+            || ($request->query('currency') === 'XAF' && $gateway->mode === 'live'
+                && (int) $gateway->environment_id === (int) $environment->id
+                && $environment->is_active && ! $environment->is_demo && $environment->isDomainLive());
     }
 
     /**
@@ -1597,6 +1610,7 @@ class StorefrontController extends Controller
             'transaction_fee_percentage' => $gateway->transaction_fee_percentage,
             'transaction_fee_fixed' => $gateway->transaction_fee_fixed,
             'sort_order' => $gateway->sort_order,
+            ...($gateway->code === FlutterwaveSpaceCheckout::CODE ? ['supported_currencies' => ['XAF']] : []),
         ];
     }
 
@@ -1638,7 +1652,7 @@ class StorefrontController extends Controller
             return response()->json(['errors' => $validator->errors()], 422);
         }
 
-        if ($blocked = \App\Services\Subscriptions\PlanCheckoutGate::previewOnly($request, (int) $environment->id, collect($request->input('products'))->pluck('id')->all())) {
+        if ($blocked = PlanCheckoutGate::previewOnly($request, (int) $environment->id, collect($request->input('products'))->pluck('id')->all())) {
             return $blocked;
         }
 
@@ -1742,6 +1756,13 @@ class StorefrontController extends Controller
                 }
 
                 $gatewayCode = $gatewaySettings->code;
+                if ($gatewayCode === FlutterwaveSpaceCheckout::CODE && ! collect($orderItems)->every(
+                    fn ($item) => $item['product']->currency === 'XAF'
+                )) {
+                    DB::rollBack();
+
+                    return FlutterwaveSpaceCheckout::unsupportedCurrency();
+                }
             }
 
             // Idempotency: reuse a very recent identical pending order instead of
@@ -1882,6 +1903,13 @@ class StorefrontController extends Controller
             }
 
             switch ($paymentResult['type'] ?? null) {
+                case 'completed':
+                    $responseData['payment_type'] = 'standard';
+                    $responseData['status'] = 'completed';
+                    $responseData['already_paid'] = true;
+                    $responseData['transaction_id'] = $transaction?->transaction_id;
+                    break;
+
                 case 'client_secret':
                     $responseData['payment_type'] = 'stripe';
                     $responseData['client_secret'] = $paymentResult['value'];
@@ -2386,6 +2414,10 @@ class StorefrontController extends Controller
                     'success' => false,
                     'message' => 'Payment method not available',
                 ], 400);
+            }
+
+            if ($paymentGatewaySetting->code === FlutterwaveSpaceCheckout::CODE && $order->currency !== 'XAF') {
+                return FlutterwaveSpaceCheckout::unsupportedCurrency();
             }
 
             // Create OrderService instance

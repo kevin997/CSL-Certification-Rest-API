@@ -8,6 +8,7 @@ use App\Models\Course;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\SalesForm;
+use App\Services\PaymentGateways\FlutterwaveSpaceCheckout;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -388,10 +389,23 @@ class SalesFormController extends Controller
     {
         $form = SalesForm::findOrFail($id);
 
+        $filters = $request->validate([
+            'page' => ['sometimes', 'integer', 'min:1'],
+            'per_page' => ['sometimes', 'integer', 'between:1,100'],
+            'search' => ['nullable', 'string', 'max:120'],
+            'status' => ['nullable', 'in:pending,completed,cancelled'],
+        ]);
+        $search = trim($filters['search'] ?? '');
         $submissions = $form->submissions()
             ->with(['orders:id,sales_form_submission_id,order_number,status,total_amount,currency'])
+            ->when(! empty($filters['status']), fn ($q) => $q->where('status', $filters['status']))
+            ->when($search !== '', fn ($q) => $q->where(function ($match) use ($search) {
+                $like = '%'.str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $search).'%';
+                $match->whereRaw("name LIKE ? ESCAPE '!'", [$like])->orWhereRaw("email LIKE ? ESCAPE '!'", [$like]);
+            }))
             ->orderBy('created_at', 'desc')
-            ->paginate($request->get('per_page', 15));
+            ->orderByDesc('id')
+            ->paginate($filters['per_page'] ?? 15);
 
         return response()->json([
             'success' => true,
@@ -536,6 +550,23 @@ class SalesFormController extends Controller
         $validator->sometimes('settings.carousel.items.*.url', 'url:https', static function ($input, $item): bool {
             return $item instanceof \Illuminate\Support\Fluent
                 && in_array($item->type, ['video', 'link'], true);
+        });
+
+        $validator->after(function ($validator) use ($request, $form): void {
+            $settings = $request->has('settings') ? $request->input('settings') : $form?->settings;
+            if ($validator->errors()->isNotEmpty() || ($settings['payment_gateway_code'] ?? null) !== FlutterwaveSpaceCheckout::CODE) {
+                return;
+            }
+
+            $products = $request->has('product_ids')
+                ? Product::query()->where('environment_id', $request->attributes->get(EnsureAcademyStaff::ACADEMY_ID))
+                    ->whereIn('id', $request->input('product_ids') ?? [])->get(['id', 'currency'])
+                : $form?->products()->get(['products.id', 'products.currency']);
+            $expectedCount = $request->has('product_ids') ? count(array_unique($request->input('product_ids') ?? [])) : $products?->count();
+            if (! $products || $products->isEmpty() || $products->count() !== $expectedCount
+                || ! $products->every(fn ($product) => $product->currency === 'XAF')) {
+                $validator->errors()->add('settings.payment_gateway_code', 'Flutterwave requires at least one attached product and native XAF pricing on every attached product.');
+            }
         });
 
         return $validator;

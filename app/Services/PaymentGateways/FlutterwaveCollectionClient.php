@@ -66,6 +66,21 @@ final class FlutterwaveCollectionClient
             && in_array($data['amount'] ?? null, [$amountXaf, (string) $amountXaf], true);
     }
 
+    /** Recover the durable sale reference when no webhook or hosted URL arrived. GET only. */
+    public function paidIdByReference(string $reference, int $amountXaf): ?string
+    {
+        $this->validateExpected($reference, $amountXaf);
+        $response = $this->request()->get(self::API.'/transactions/verify_by_reference', ['tx_ref' => $reference]);
+        $data = $response->json('data');
+        if (!$response->successful() || $response->json('status') !== 'success' || !is_array($data)
+            || ($data['status'] ?? null) !== 'successful' || ($data['currency'] ?? null) !== 'XAF'
+            || ($data['tx_ref'] ?? null) !== $reference || !in_array($data['amount'] ?? null, [$amountXaf, (string)$amountXaf], true)
+            || (!is_int($data['id'] ?? null) && !is_string($data['id'] ?? null)) || !preg_match('/^[1-9][0-9]{0,19}$/D', (string)$data['id'])) {
+            return null;
+        }
+        return (string)$data['id'];
+    }
+
     private function request(): \Illuminate\Http\Client\PendingRequest
     {
         return $this->http->acceptJson()->withToken($this->secret)->withoutRedirecting()->connectTimeout(4)->timeout(10);

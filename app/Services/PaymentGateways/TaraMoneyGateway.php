@@ -595,6 +595,10 @@ class TaraMoneyGateway implements PaymentGatewayInterface
 
     private function isTierTransaction(Transaction $transaction): bool
     {
+        if (! config('subscription-checkout.tara_tier_receipts', false) || $transaction->payment_method !== 'taramoney') {
+            return false;
+        }
+
         return $transaction->order_id && Order::withoutGlobalScopes()
             ->where('environment_id', $transaction->environment_id)
             ->whereNull('deleted_at')->find($transaction->order_id)?->hasSubscriptionTier() === true;

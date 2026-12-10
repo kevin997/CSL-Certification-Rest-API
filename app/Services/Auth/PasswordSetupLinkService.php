@@ -24,12 +24,16 @@ class PasswordSetupLinkService
 
     public function url(User $user, Environment $environment): string
     {
-        $token = Password::broker()->createToken($user);
+        return $this->urlForToken($user, $environment, Password::broker()->createToken($user));
+    }
 
+    public function urlForToken(User $user, Environment $environment, string $token): string
+    {
         $url = TenantUrl::to($environment, '/auth/reset-password', [
             'token' => $token,
             'email' => $user->email,
             'environment_id' => $environment->id,
+            'flow' => 'learner-setup',
         ]);
 
         return $this->shortLinks->forUrl($url, $environment, 1);
