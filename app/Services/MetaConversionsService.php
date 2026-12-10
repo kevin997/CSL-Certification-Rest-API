@@ -61,22 +61,44 @@ class MetaConversionsService
             return;
         }
 
-        $this->send(
-            'Purchase',
-            'purchase:order:'.$order->id,
-            array_merge([
-                'value' => (float) $order->total_amount,
-                'currency' => $order->currency,
-            ], $this->orderContent($order)),
-            $this->orderUserData($order),
-            $order->environment
-                ? TenantUrl::to($order->environment, '/checkout/'.$order->environment_id.'/success')
-                : null,
-            $eventTime,
-            $order,
-            pixels: $submission ? $this->formDestinations($submission, $eventTime) : null,
-            partnerSubmission: $submission
-        );
+        $events = ['Purchase' => 'purchase:order:'.$order->id];
+        $subscribeStartedAt = $order->exists
+            ? (DB::table('meta_purchase_recovery_state')->where('id', 1)->first()?->subscribe_started_at ?? null)
+            : $eventTime;
+        if ($subscribeStartedAt && $eventTime->gte(Carbon::parse($subscribeStartedAt))) {
+            $events['Subscribe'] = 'subscribe:order:'.$order->id;
+        }
+
+        $customData = array_merge([
+            'value' => (float) $order->total_amount,
+            'currency' => $order->currency,
+        ], $this->orderContent($order));
+        $userData = $this->orderUserData($order);
+        $url = $order->environment
+            ? TenantUrl::to($order->environment, '/checkout/'.$order->environment_id.'/success')
+            : null;
+        $pixels = $submission ? $this->formDestinations($submission, $eventTime) : $this->pixelIds();
+        $needsRetry = false;
+        foreach ($events as $name => $id) {
+            try {
+                $this->send(
+                    $name,
+                    $id,
+                    $customData,
+                    $userData,
+                    $url,
+                    $eventTime,
+                    $order,
+                    pixels: $pixels,
+                    partnerSubmission: $submission
+                );
+            } catch (\RuntimeException) {
+                $needsRetry = true;
+            }
+        }
+        if ($needsRetry) {
+            throw new \RuntimeException('Meta Purchase delivery is pending retry');
+        }
     }
 
     public function initiateCheckout(Order $order): void
@@ -395,7 +417,7 @@ class MetaConversionsService
                 $outbound['user_data'] = ['em' => $this->hash($partnerSubmission->email)];
                 $outbound['custom_data'] = array_intersect_key($customData, array_flip(['value', 'currency', 'content_type', 'content_ids']));
             }
-            $delivery = $purchase?->exists ? $this->claimPurchase($purchase, $pixelId, $eventTime ?? now()) : null;
+            $delivery = $purchase?->exists ? $this->claimPurchase($purchase, $name, $pixelId, $eventTime ?? now()) : null;
             if ($purchase?->exists && $delivery === null) {
                 continue;
             }
@@ -423,7 +445,7 @@ class MetaConversionsService
                 ]);
             }
             if ($delivery !== null) {
-                DB::table('meta_purchase_deliveries')->where('id', $delivery->id)
+                DB::table($name === 'Subscribe' ? 'meta_subscribe_deliveries' : 'meta_purchase_deliveries')->where('id', $delivery->id)
                     ->where('lease_token', $delivery->lease_token)->update([
                         'lease_token' => null,
                         'delivered_at' => $accepted ? now() : null,
@@ -485,15 +507,16 @@ class MetaConversionsService
         return $claimed ? (clone $table)->where('lease_token', $lease)->first() : null;
     }
 
-    private function claimPurchase(Order $order, string $pixelId, CarbonInterface $eventTime): ?object
+    private function claimPurchase(Order $order, string $eventName, string $pixelId, CarbonInterface $eventTime): ?object
     {
-        DB::table('meta_purchase_deliveries')->insertOrIgnore([
+        $table = $eventName === 'Subscribe' ? 'meta_subscribe_deliveries' : 'meta_purchase_deliveries';
+        DB::table($table)->insertOrIgnore([
             'order_id' => $order->id, 'pixel_id' => $pixelId,
             'event_time' => $eventTime, 'available_at' => now(),
             'created_at' => now(), 'updated_at' => now(),
         ]);
         $lease = (string) Str::uuid();
-        $claimed = DB::table('meta_purchase_deliveries')->where('order_id', $order->id)
+        $claimed = DB::table($table)->where('order_id', $order->id)
             ->where('pixel_id', $pixelId)->whereNull('delivered_at')
             ->where('available_at', '<=', now())->where('attempts', '<', 20)
             ->where('event_time', '>=', now()->subHours(47))
@@ -502,7 +525,7 @@ class MetaConversionsService
                 'available_at' => now()->addMinute(), 'updated_at' => now(),
             ]);
 
-        return $claimed ? DB::table('meta_purchase_deliveries')->where('lease_token', $lease)->first() : null;
+        return $claimed ? DB::table($table)->where('lease_token', $lease)->first() : null;
     }
 
     /**
