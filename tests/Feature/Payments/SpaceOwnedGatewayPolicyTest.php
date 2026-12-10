@@ -9,6 +9,7 @@ use App\Models\Environment;
 use App\Models\EnvironmentPaymentConfig;
 use App\Models\Order;
 use App\Models\PaymentGatewaySetting;
+use App\Models\Product;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Services\EnvironmentPaymentConfigService;
@@ -16,6 +17,7 @@ use App\Services\Payments\PaymentGatewayResolver;
 use App\Services\PaymentService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Testing\TestResponse;
@@ -235,6 +237,88 @@ class SpaceOwnedGatewayPolicyTest extends TestCase
         $this->assertFalse($response['success']);
         $this->assertStringNotContainsString('old-shared-account', json_encode($response));
         $this->assertSame('old-product-'.$transaction->environment_id, $transaction->fresh()->transaction_id);
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/paymentlinks'));
+    }
+
+    public function test_public_payment_creation_preserves_the_legacy_reference_and_adapter_response(): void
+    {
+        [$space, $order, $transaction, $legacy] = $this->taraAttempt(true);
+        Http::fake([
+            'www.dklo.co/api/tara/transactions/status' => Http::response([
+                'status' => 'SUCCESS',
+                'payload' => json_encode(['productId' => $transaction->transaction_id, 'businessId' => 'legacy-business', 'status' => 'PENDING']),
+            ]),
+            'www.dklo.co/api/tara/paymentlinks' => Http::response(['status' => 'SUCCESS', 'generalLink' => 'https://tara.example/new-own-account']),
+        ]);
+
+        $response = app(PaymentService::class)->createPayment((string) $order->id, 'taramoney');
+
+        $this->assertTrue($response['success'], $response['message']);
+        $this->assertSame('redirect_url', $response['type']);
+        $this->assertSame('https://tara.example/new-own-account', $response['general_link']);
+        $this->assertNotSame($transaction->id, $response['transaction']->id);
+        $this->assertSame('old-product-'.$space->id, $transaction->fresh()->transaction_id);
+        $this->assertSame($legacy->id, $transaction->fresh()->payment_gateway_setting_id);
+        $this->assertSame('pending', $transaction->fresh()->status);
+        $this->assertStringNotContainsString('old-shared-account', json_encode($response));
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/transactions/status') && $request['apiKey'] === 'legacy-key');
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/paymentlinks') && $request['apiKey'] === 'own-key');
+    }
+
+    public function test_public_payment_creation_with_missing_gateway_credentials_preserves_the_reference(): void
+    {
+        [, $order, $transaction, $legacy] = $this->taraAttempt(false);
+        $transaction->update(['payment_gateway_setting_id' => null]);
+        $legacy->delete();
+
+        $response = app(PaymentService::class)->createPayment((string) $order->id, 'taramoney');
+
+        $this->assertFalse($response['success']);
+        $this->assertSame('old-product-'.$order->environment_id, $transaction->fresh()->transaction_id);
+        Http::assertNothingSent();
+    }
+
+    public function test_retried_storefront_checkout_returns_standard_success_for_a_paid_legacy_attempt(): void
+    {
+        [$space, $order, $transaction] = $this->taraAttempt(true);
+        $product = Product::withoutGlobalScopes()->create([
+            'environment_id' => $space->id,
+            'created_by' => $space->owner_id,
+            'name' => 'Fixture course',
+            'price' => 1000,
+            'currency' => 'XAF',
+            'status' => 'active',
+        ]);
+        DB::table('order_items')->insert([
+            'order_id' => $order->id, 'product_id' => $product->id,
+            'quantity' => 1, 'price' => 1000, 'total' => 1000,
+        ]);
+        $user = User::findOrFail($order->user_id);
+        $ownGateway = PaymentGatewaySetting::withoutGlobalScopes()->where('environment_id', $space->id)->firstOrFail();
+        Http::fake(['www.dklo.co/*' => Http::response([
+            'status' => 'SUCCESS',
+            'payload' => json_encode([
+                'productId' => $transaction->transaction_id,
+                'businessId' => 'legacy-business',
+                'status' => 'SUCCESS', 'amount' => 1000, 'paymentId' => 'legacy-paid-fixture',
+            ]),
+        ])]);
+
+        $this->postJson('/api/storefront/'.$space->id.'/checkout', [
+            'name' => $user->name, 'email' => $user->email,
+            'products' => [['id' => $product->id, 'quantity' => 1]],
+            'payment_method' => $ownGateway->id,
+            'billing_address' => 'Fixture address', 'billing_city' => 'Douala',
+            'billing_state' => 'Littoral', 'billing_country' => 'CM',
+        ])->assertOk()->assertJsonPath('success', true)
+            ->assertJsonPath('data.payment_type', 'standard')
+            ->assertJsonPath('data.status', 'completed')
+            ->assertJsonPath('data.already_paid', true)
+            ->assertJsonPath('data.order_id', $order->id)
+            ->assertJsonPath('data.transaction_id', 'old-product-'.$space->id);
+
+        $this->assertSame('completed', $transaction->fresh()->status);
+        $this->assertDatabaseCount('orders', 1);
         Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/paymentlinks'));
     }
 

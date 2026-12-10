@@ -5,7 +5,7 @@ namespace App\Services\PaymentGateways;
 use App\Models\Transaction;
 use App\Models\PaymentGatewaySetting;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Str;
+use App\Services\Subscriptions\StripeTierAmount;
 
 // Using class aliases to avoid conflicts with Stripe SDK
 use Stripe\StripeClient as StripeSDK;
@@ -150,9 +150,7 @@ class StripeGateway implements PaymentGatewayInterface
             }
             
             $isTier = $transaction->order?->hasSubscriptionTier() === true;
-            $gatewayAmount = $isTier
-                ? \App\Services\Subscriptions\StripeTierAmount::fromMajorUnits((string) $transaction->total_amount, (string) $transaction->currency)
-                : (int) round($transaction->total_amount * 100);
+            $gatewayAmount = StripeTierAmount::fromMajorUnits((string) $transaction->total_amount, (string) $transaction->currency);
             
             // Prepare payment intent parameters
             $paymentIntentParams = [
@@ -235,176 +233,58 @@ class StripeGateway implements PaymentGatewayInterface
      */
     public function processPayment(Transaction $transaction, array $paymentData = []): array
     {
-        // Validate payment data
-        if (!isset($paymentData['payment_method_id']) && !isset($paymentData['payment_intent_id'])) {
-            return [
-                'success' => false,
-                'message' => 'Missing payment method ID or payment intent ID'
-            ];
-        }
-        
-        try {
-            // In a real implementation, we would use the Stripe SDK to process the payment
-            // For this demo, we'll simulate a successful payment
-            
-            // Simulate API call delay
-            usleep(500000); // 0.5 seconds
-            
-            // Generate a Stripe-like transaction ID
-            $stripeTransactionId = 'ch_' . Str::random(24);
-            
-            // Prepare response data
-            $responseData = [
-                'id' => $stripeTransactionId,
-                'object' => 'charge',
-                'amount' => (int)($transaction->total_amount * 100), // Convert to cents
-                'amount_captured' => (int)($transaction->total_amount * 100),
-                'amount_refunded' => 0,
-                'application' => null,
-                'application_fee' => null,
-                'application_fee_amount' => null,
-                'balance_transaction' => 'txn_' . Str::random(24),
-                'billing_details' => [
-                    'address' => [
-                        'city' => null,
-                        'country' => null,
-                        'line1' => null,
-                        'line2' => null,
-                        'postal_code' => null,
-                        'state' => null
-                    ],
-                    'email' => $transaction->customer_email,
-                    'name' => $transaction->customer_name,
-                    'phone' => null
-                ],
-                'calculated_statement_descriptor' => 'CSL CERTIFICATION',
-                'captured' => true,
-                'created' => time(),
-                'currency' => strtolower($transaction->currency),
-                'customer' => $transaction->customer_id ?? null,
-                'description' => $transaction->description,
-                'destination' => null,
-                'dispute' => null,
-                'disputed' => false,
-                'failure_code' => null,
-                'failure_message' => null,
-                'fraud_details' => [],
-                'livemode' => $this->settings->mode === 'live',
-                'metadata' => [
-                    'order_id' => $transaction->order_id,
-                    'transaction_id' => $transaction->transaction_id
-                ],
-                'outcome' => [
-                    'network_status' => 'approved_by_network',
-                    'reason' => null,
-                    'risk_level' => 'normal',
-                    'risk_score' => 15,
-                    'seller_message' => 'Payment complete.',
-                    'type' => 'authorized'
-                ],
-                'paid' => true,
-                'payment_intent' => 'pi_' . Str::random(24),
-                'payment_method' => $paymentData['payment_method_id'] ?? 'pm_' . Str::random(24),
-                'payment_method_details' => [
-                    'card' => [
-                        'brand' => $paymentData['card_brand'] ?? 'visa',
-                        'checks' => [
-                            'address_line1_check' => null,
-                            'address_postal_code_check' => null,
-                            'cvc_check' => 'pass'
-                        ],
-                        'country' => 'US',
-                        'exp_month' => $paymentData['card_exp_month'] ?? 12,
-                        'exp_year' => $paymentData['card_exp_year'] ?? 2025,
-                        'fingerprint' => 'fingerprint_' . Str::random(16),
-                        'funding' => 'credit',
-                        'installments' => null,
-                        'last4' => $paymentData['card_last4'] ?? '4242',
-                        'network' => 'visa',
-                        'three_d_secure' => null,
-                        'wallet' => null
-                    ],
-                    'type' => 'card'
-                ],
-                'receipt_email' => $transaction->customer_email,
-                'receipt_number' => null,
-                'receipt_url' => 'https://pay.stripe.com/receipts/' . Str::random(24),
-                'refunded' => false,
-                'refunds' => [
-                    'object' => 'list',
-                    'data' => [],
-                    'has_more' => false,
-                    'total_count' => 0,
-                    'url' => '/v1/charges/' . $stripeTransactionId . '/refunds'
-                ],
-                'review' => null,
-                'shipping' => null,
-                'source_transfer' => null,
-                'statement_descriptor' => 'CSL CERTIFICATION',
-                'statement_descriptor_suffix' => null,
-                'status' => 'succeeded',
-                'transfer_data' => null,
-                'transfer_group' => null
-            ];
-            
-            return [
-                'success' => true,
-                'message' => 'Payment processed successfully',
-                'transaction_id' => $stripeTransactionId,
-                'status' => 'succeeded',
-                'amount' => $transaction->total_amount,
-                'currency' => $transaction->currency,
-                'payment_method' => 'card',
-                'payment_method_details' => $responseData['payment_method_details'],
-                'created' => $responseData['created'],
-                'response' => $responseData
-            ];
-        } catch (\Exception $e) {
-            Log::error('Stripe payment error: ' . $e->getMessage());
-            
-            return [
-                'success' => false,
-                'message' => 'Payment processing failed: ' . $e->getMessage(),
-                'error' => $e->getMessage(),
-                'error_code' => $e->getCode()
-            ];
-        }
+        // Only Stripe.js confirms the PaymentIntent created by createPayment.
+        // A browser-supplied reference or card is not a receipt.
+        return $this->unverified();
     }
-    
-    /**
-     * Verify a payment
-     *
-     * @param string $transactionId
-     * @return array
-     */
+
     public function verifyPayment(string $transactionId): array
     {
+        if (!preg_match('/^pi_[A-Za-z0-9]{1,128}$/D', $transactionId) || !$this->settings?->getKey() || !$this->stripeClient) {
+            return $this->unverified();
+        }
+
         try {
-            // In a real implementation, we would use the Stripe SDK to verify the payment
-            // For this demo, we'll simulate a successful verification
-            
-            // Simulate API call delay
-            usleep(300000); // 0.3 seconds
-            
-            return [
-                'success' => true,
-                'message' => 'Payment verified',
-                'transaction_id' => $transactionId,
-                'status' => 'succeeded',
-                'verified' => true
-            ];
-        } catch (\Exception $e) {
-            Log::error('Stripe verification error: ' . $e->getMessage());
-            
-            return [
-                'success' => false,
-                'message' => 'Payment verification failed: ' . $e->getMessage(),
-                'error' => $e->getMessage(),
-                'error_code' => $e->getCode()
-            ];
+            // The interface passes only a provider reference. Ambiguous references
+            // cannot authorize a transaction even when credentials are shared.
+            $matches = Transaction::withoutGlobalScopes()->whereNull('deleted_at')
+                ->where('gateway_transaction_id', $transactionId)->limit(2)->get();
+            if ($matches->count() !== 1) {
+                return $this->unverified();
+            }
+            $transaction = $matches->first();
+            if ($transaction->payment_method !== 'stripe' || !$transaction->environment_id || !$transaction->order_id
+                || (string) $transaction->payment_gateway_setting_id !== (string) $this->settings->getKey()
+                || (string) $transaction->environment_id !== (string) $this->settings->environment_id
+                || $this->settings->mode !== 'live'
+                || in_array(strtoupper($transaction->currency), ['BHD','JOD','KWD','OMR','TND'], true)) {
+                return $this->unverified();
+            }
+            $receipt = $this->stripeClient->paymentIntents->retrieve($transactionId, []);
+            $amount = StripeTierAmount::fromMajorUnits((string) $transaction->total_amount, (string) $transaction->currency);
+            if (($receipt->id ?? null) !== $transactionId || ($receipt->status ?? null) !== 'succeeded'
+                || ($receipt->livemode ?? null) !== true
+                || ($receipt->currency ?? null) !== strtolower($transaction->currency)
+                || ($receipt->amount ?? null) !== $amount || ($receipt->amount_received ?? null) !== $amount
+                || (string) ($receipt->metadata->transaction_id ?? '') !== (string) $transaction->getKey()
+                || (string) ($receipt->metadata->order_id ?? '') !== (string) $transaction->order_id
+                || (string) ($receipt->metadata->environment_id ?? '') !== (string) $transaction->environment_id) {
+                return $this->unverified();
+            }
+            return ['success' => true, 'verified' => true, 'status' => 'succeeded',
+                'transaction_id' => $transactionId, 'message' => 'Payment verified'];
+        } catch (\Throwable $e) {
+            // Do not return provider credentials, client secrets or customer details.
+            return $this->unverified();
         }
     }
-    
+
+    private function unverified(): array
+    {
+        return ['success' => false, 'verified' => false, 'status' => 'unknown',
+            'message' => 'No verified Stripe payment receipt.'];
+    }
+
     /**
      * Process a refund
      *

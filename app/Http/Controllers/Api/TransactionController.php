@@ -702,17 +702,22 @@ class TransactionController extends Controller
         }
 
         $payload = is_array($paymentIntent) ? $paymentIntent : json_decode(json_encode($paymentIntent), true);
-        if ($transaction->order?->hasSubscriptionTier() && $eventType === 'charge.succeeded') {
-            return response()->json(['status' => 'success', 'message' => 'Awaiting the subscription PaymentIntent receipt']);
+        $order = Order::withoutGlobalScopes()->where('environment_id', $transaction->environment_id)
+            ->whereNull('deleted_at')->find($transaction->order_id);
+        $strictStripe = $order?->hasSubscriptionTier() === true || ($order
+            && ! in_array($transaction->purpose, Transaction::LICENCE_PURPOSES, true)
+            && in_array($order->type, [Order::TYPE_STOREFRONT, Order::TYPE_SALES_FORM], true));
+        if ($strictStripe && $eventType === 'charge.succeeded') {
+            return response()->json(['status' => 'success', 'message' => 'Awaiting the Stripe PaymentIntent receipt']);
         }
-        if ($transaction->order?->hasSubscriptionTier()) {
+        if ($strictStripe) {
             if (! $eventId || ! is_array($payload)) {
-                return response()->json(['status' => 'error', 'message' => 'Missing subscription receipt'], 422);
+                return response()->json(['status' => 'error', 'message' => 'Missing Stripe receipt'], 422);
             }
             $result = app(WebhookProcessor::class)->settle($transaction, 'completed', (string) ($payload['status'] ?? ''),
                 $payload, null, [
                     'gateway' => 'stripe', 'event_type' => $eventType, 'provider_event_id' => $eventId,
-                    'gateway_setting_id' => $gatewaySettings->id, 'signature_valid' => true,
+                    'gateway_setting_id' => $gatewaySettings->id, 'gateway_mode' => $gatewaySettings->mode, 'signature_valid' => true,
                 ]);
 
             return response()->json(['status' => $result]);

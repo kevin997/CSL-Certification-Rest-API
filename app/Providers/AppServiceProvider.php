@@ -36,6 +36,17 @@ class AppServiceProvider extends ServiceProvider
     {
         Schema::defaultStringLength(191);
 
+        // Emit only after the checkout transaction commits. No customer data is queued.
+        \App\Models\Order::created(static function (\App\Models\Order $order): void {
+            \App\Jobs\RecordInstructorCommerceActivity::enqueue((int) $order->environment_id, (int) $order->id);
+        });
+        \App\Models\Transaction::saved(static function (\App\Models\Transaction $receipt): void {
+            if ($receipt->order_id && $receipt->status === 'completed' && $receipt->verified_at && $receipt->paid_at
+                && ($receipt->wasRecentlyCreated || $receipt->wasChanged(['status', 'verified_at', 'paid_at', 'gateway_transaction_id']))) {
+                \App\Jobs\RecordInstructorCommerceActivity::enqueue((int) $receipt->environment_id, (int) $receipt->order_id, (int) $receipt->id);
+            }
+        });
+
         // Define rate limiters (required for Laravel 12)
         $this->configureRateLimiting();
 

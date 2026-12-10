@@ -13,11 +13,13 @@ use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Services\Commission\CommissionService;
+use App\Services\PaymentGateways\FlutterwaveSpaceCheckout;
 use App\Services\PaymentGateways\PaymentGatewayFactory;
 use App\Services\PaymentGateways\PaymentGatewayInterface;
 use App\Services\Payments\PaymentGatewayResolver;
 use App\Services\Payments\RefundService;
 use App\Services\Payments\WebhookProcessor;
+use App\Services\Subscriptions\SubscriptionChargeTerms;
 use App\Services\Tax\TaxZoneService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -121,6 +123,13 @@ class PaymentService
                 ];
             }
 
+            if ($paymentMethod === 'flutterwave') {
+                return app(FlutterwaveSpaceCheckout::class)->start((int)$environmentId,(int)$order->id,$pinnedGatewayId);
+            }
+            if (FlutterwaveSpaceCheckout::hasOpenAttempt((int)$order->id)) {
+                return ['success'=>false,'message'=>'Reconcile the pending Flutterwave payment before choosing another gateway.'];
+            }
+
             $tierTerms = null;
             if ($order->type === Order::TYPE_SUBSCRIPTION_PRODUCT) {
                 $tier = DB::table('order_items')->where('order_id', $order->id)
@@ -147,6 +156,18 @@ class PaymentService
                     return ['success' => false, 'code' => 'payment_status_unverified',
                         'message' => 'Reconcile the existing subscription payment before retrying.'];
                 }
+                $resolver = app(PaymentGatewayResolver::class);
+                $recordedSettings = $resolver->forTransaction($existingTransaction);
+                $localSettings = $resolver->forCode($paymentMethod, (int) $environmentId);
+                if (! $localSettings || $recordedSettings?->id !== $localSettings->id || $existingTransaction->payment_method !== $paymentMethod) {
+                    $result = $this->processGatewayPayment($order, $paymentMethod, $paymentData);
+                    if (($result['already_paid'] ?? false) === true) {
+                        $result['type'] = 'completed';
+                    }
+
+                    return $result;
+                }
+
                 Log::info('Found existing transaction for order', [
                     'order_id' => $order->id,
                     'transaction_id' => $existingTransaction->transaction_id,
@@ -229,7 +250,7 @@ class PaymentService
                 $order
             );
 
-            if ($tierTerms !== null && ! \App\Services\Subscriptions\SubscriptionChargeTerms::matches(
+            if ($tierTerms !== null && ! SubscriptionChargeTerms::matches(
                 $tierTerms, $transactionAmounts['total_amount'] ?? null, (string) $transaction->currency,
             )) {
                 return ['success' => false, 'code' => 'tier_quote_mismatch', 'message' => 'The charge does not match the selected subscription plan.'];
@@ -266,7 +287,7 @@ class PaymentService
             // Initialize the payment gateway with environment-specific settings
             if ($pinnedGatewayId !== null) {
                 $settings = app(PaymentGatewayResolver::class)->forId($pinnedGatewayId, (int) $order->environment_id);
-                $adapter = $settings?->status && $settings->code === $paymentMethod
+                $adapter = \App\Services\Subscriptions\ManualPlanGateway::accepts($settings, (int) $order->environment_id) && $settings->code === $paymentMethod
                     && (int) $settings->environment_id === (int) $order->environment_id
                     ? $this->gatewayFactory->create($paymentMethod, $settings) : null;
                 $gateway = ['success' => $adapter !== null, 'gateway' => $adapter, 'settings' => $settings];
@@ -445,6 +466,13 @@ class PaymentService
                 'success' => false,
                 'message' => 'Order is already paid',
             ];
+        }
+
+        if (($paymentData['payment_method'] ?? null) === 'flutterwave') {
+            return app(FlutterwaveSpaceCheckout::class)->start((int)session('current_environment_id'),(int)$order->id);
+        }
+        if (FlutterwaveSpaceCheckout::hasOpenAttempt((int)$order->id)) {
+            return ['success'=>false,'message'=>'Reconcile the pending Flutterwave payment before choosing another gateway.'];
         }
 
         // Validate payment method
@@ -784,6 +812,8 @@ class PaymentService
                 }
 
                 $response = [
+                    'type' => $paymentResponse['type'] ?? null,
+                    'value' => $paymentResponse['value'] ?? null,
                     'success' => true,
                     'message' => $paymentResponse['message'] ?? 'Payment processed successfully',
                     'transaction_id' => $transaction->transaction_id,
@@ -922,6 +952,13 @@ class PaymentService
             ];
         }
 
+        // Flutterwave's local state is updated only by a verified provider callback or reconciliation.
+        // A deleted credential must never take the legacy optimistic verification path.
+        if ($transaction->payment_method === 'flutterwave') {
+            $paid = $transaction->status === Transaction::STATUS_COMPLETED && $transaction->verified_at !== null;
+            return ['success'=>$paid,'verified'=>$paid,'status'=>$paid ? 'completed' : 'pending','transaction_id'=>$transaction->transaction_id];
+        }
+
         // The legacy gateway verification contract does not require an
         // authenticated receipt or verify its amount and currency.
         if (Order::withoutGlobalScopes()->where('environment_id', $transaction->environment_id)
@@ -942,7 +979,11 @@ class PaymentService
                     ->forTransaction($transaction);
 
             if (! $gatewaySettings) {
-                // Fall back to legacy verification method
+                if ($transaction->payment_method === 'stripe') {
+                    return ['success' => false, 'code' => 'payment_status_unverified', 'message' => 'The recorded Stripe account is unavailable.'];
+                }
+
+                // Preserve the legacy verification behavior for other methods in this patch.
                 return $this->verifyLegacyPayment($transactionId);
             }
 
@@ -957,6 +998,10 @@ class PaymentService
             }
 
             $verificationResponse = $gateway->verifyPayment($transaction->gateway_transaction_id);
+
+            if ($transaction->payment_method === 'stripe' && ($verificationResponse['verified'] ?? false) !== true) {
+                return ['success' => false, 'code' => 'payment_status_unverified', 'message' => 'Stripe payment is not yet verified.'];
+            }
 
             // Update the transaction status based on verification
             if ($verificationResponse['success'] && ($verificationResponse['status'] === 'succeeded' || $verificationResponse['status'] === 'completed' || $verificationResponse['status'] === 'COMPLETED')) {

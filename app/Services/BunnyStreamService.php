@@ -120,11 +120,13 @@ class BunnyStreamService
      *
      * @return array{stream_url:string, token:string, token_path:string, expires:int}
      */
-    public function signedPlaylistUrl(string $videoId, int $ttlSeconds = 14400): array
+    public function signedPlaylistUrl(string $videoId, int $ttlSeconds = 14400, ?int $notAfter = null): array
     {
         $cdn = rtrim((string) config('services.bunny_stream.cdn_hostname'), '/');
         $tokenKey = (string) config('services.bunny_stream.token_auth_key');
-        $expires = time() + $ttlSeconds;
+        $now = now()->timestamp;
+        $expires = min($now + $ttlSeconds, $notAfter ?? PHP_INT_MAX);
+        abort_if($expires <= $now, 403);
         $tokenPath = "/{$videoId}/";
 
         $raw = hash('sha256', $tokenKey . $tokenPath . $expires, true);

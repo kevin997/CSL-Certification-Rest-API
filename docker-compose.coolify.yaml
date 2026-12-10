@@ -24,6 +24,21 @@ services:
     restart: unless-stopped
     environment:
       CONTAINER_ROLE: app
+      KURSA_OLKOO_FORWARD_MAIL_SPACES: ${KURSA_OLKOO_FORWARD_MAIL_SPACES:-}
+      KURSA_OLKOO_FORWARD_MAIL_STARTS_AT: ${KURSA_OLKOO_FORWARD_MAIL_STARTS_AT:-}
+      KURSA_OLKOO_MAIL_BOOTCAMPS_RESET: ${KURSA_OLKOO_MAIL_BOOTCAMPS_RESET:-false}
+      KURSA_OLKOO_MAIL_ENDPOINT: ${KURSA_OLKOO_MAIL_ENDPOINT:-}
+      # Temporary course access remains dark unless explicitly configured for a verified pilot.
+      KURSA_TEMPORARY_COURSE_ACCESS_ENABLED: ${KURSA_TEMPORARY_COURSE_ACCESS_ENABLED:-false}
+      KURSA_TEMPORARY_COURSE_ACCESS_HOST: ${KURSA_TEMPORARY_COURSE_ACCESS_HOST:-}
+      KURSA_TEMPORARY_COURSE_ACCESS_SPACE: ${KURSA_TEMPORARY_COURSE_ACCESS_SPACE:-0}
+      KURSA_TEMPORARY_COURSE_ACCESS_SIGNING_KEY: ${KURSA_TEMPORARY_COURSE_ACCESS_SIGNING_KEY:-}
+      # Operator-only, read-only DNS preflight. Both values default to unset.
+      KURSA_HOSTINGER_DNS_READ_TOKEN: ${KURSA_HOSTINGER_DNS_READ_TOKEN:-}
+      VERCEL_TOKEN: ${VERCEL_TOKEN:-}
+      KURSA_VERIFIED_VERCEL_ASSIGNMENTS: ${KURSA_VERIFIED_VERCEL_ASSIGNMENTS:-}
+      TARA_PAYOUTS_EXECUTION_ENABLED: ${TARA_PAYOUTS_EXECUTION_ENABLED:-false}
+      KURSA_MANUAL_SUBSCRIPTION_CHECKOUT: ${KURSA_MANUAL_SUBSCRIPTION_CHECKOUT:-true}
       # Keep licence gates active on redeploy; explicit environment values can override.
       LICENSING_ENFORCEMENT_ENABLED: ${LICENSING_ENFORCEMENT_ENABLED:-true}
       WAHA_BASE_URL: ${WAHA_BASE_URL:-}
@@ -47,6 +62,8 @@ services:
       PAID_GOOGLE_DRIVE_CREDENTIALS_BASE64: ${PAID_GOOGLE_DRIVE_CREDENTIALS_BASE64:-}
     secrets:
       - academy_whatsapp_key
+      - olkoo_mail_ca
+      - olkoo_mail_token
     ports:
       - "${APP_HOST_PORT:-8080}:80"
     networks:
@@ -60,6 +77,7 @@ services:
     restart: unless-stopped
     environment:
       CONTAINER_ROLE: reverb
+      KURSA_MANUAL_SUBSCRIPTION_CHECKOUT: ${KURSA_MANUAL_SUBSCRIPTION_CHECKOUT:-true}
       # Keep licence gates active on redeploy; explicit environment values can override.
       LICENSING_ENFORCEMENT_ENABLED: ${LICENSING_ENFORCEMENT_ENABLED:-true}
     # Reverb listens on 8080 inside and has always been published as 8085.
@@ -94,6 +112,11 @@ services:
     restart: unless-stopped
     environment:
       CONTAINER_ROLE: worker
+      KURSA_OLKOO_FORWARD_MAIL_SPACES: ${KURSA_OLKOO_FORWARD_MAIL_SPACES:-}
+      KURSA_OLKOO_FORWARD_MAIL_STARTS_AT: ${KURSA_OLKOO_FORWARD_MAIL_STARTS_AT:-}
+      KURSA_OLKOO_MAIL_ENDPOINT: ${KURSA_OLKOO_MAIL_ENDPOINT:-}
+      VERCEL_TOKEN: ${VERCEL_TOKEN:-}
+      KURSA_MANUAL_SUBSCRIPTION_CHECKOUT: ${KURSA_MANUAL_SUBSCRIPTION_CHECKOUT:-true}
       # Keep licence gates active on redeploy; explicit environment values can override.
       LICENSING_ENFORCEMENT_ENABLED: ${LICENSING_ENFORCEMENT_ENABLED:-true}
       WAHA_BASE_URL: ${WAHA_BASE_URL:-}
@@ -117,6 +140,8 @@ services:
       PAID_GOOGLE_DRIVE_CREDENTIALS_BASE64: ${PAID_GOOGLE_DRIVE_CREDENTIALS_BASE64:-}
     secrets:
       - academy_whatsapp_key
+      - olkoo_mail_ca
+      - olkoo_mail_token
     # The image healthcheck curls a web port this container does not serve, so
     # check the work instead. Not supervisord itself: it stays up and reports
     # healthy with zero programs configured, which is exactly how this container
@@ -184,3 +209,8 @@ volumes:
 secrets:
   academy_whatsapp_key:
     file: /opt/kursa-academy-whatsapp/api-key
+
+  olkoo_mail_ca:
+    file: ${KURSA_OLKOO_MAIL_CA_HOST_FILE:-/dev/null}
+  olkoo_mail_token:
+    file: ${KURSA_OLKOO_MAIL_TOKEN_HOST_FILE:-/dev/null}

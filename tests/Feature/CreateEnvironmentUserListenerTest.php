@@ -7,6 +7,7 @@ use App\Jobs\SendWhatsAppNotification;
 use App\Listeners\CreateEnvironmentUserListener;
 use App\Mail\WelcomeToEnvironment;
 use App\Models\Environment;
+use App\Models\ShortLink;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Mail;
@@ -38,6 +39,12 @@ class CreateEnvironmentUserListenerTest extends TestCase
                 && is_string($mail->passwordSetupUrl)
                 && str_contains($mail->passwordSetupUrl, '/p/');
         });
+
+        $link = ShortLink::query()->where('environment_id', $environment->id)->sole();
+        parse_str(parse_url($link->url, PHP_URL_QUERY), $parameters);
+        $this->assertSame('learner-setup', $parameters['flow']);
+        $this->assertSame((string) $environment->id, $parameters['environment_id']);
+        $this->assertSame('/auth/reset-password', parse_url($link->url, PHP_URL_PATH));
 
         Queue::assertPushed(SendWhatsAppNotification::class, function (SendWhatsAppNotification $job) {
             return $job->phoneNumber === '243802320827'
