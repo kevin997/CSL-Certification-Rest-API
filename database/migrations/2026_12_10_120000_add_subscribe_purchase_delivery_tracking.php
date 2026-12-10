@@ -14,6 +14,8 @@ return new class extends Migration
                 $table->timestamp('subscribe_started_at')->nullable();
             });
         }
+        // Older workers claim Purchase rows by order and pixel only. A separate
+        // ledger keeps both event types isolated during rollout and rollback.
         if (! Schema::hasTable('meta_subscribe_deliveries')) {
             Schema::create('meta_subscribe_deliveries', function (Blueprint $table) {
                 $table->id();

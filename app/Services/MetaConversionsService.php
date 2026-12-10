@@ -61,6 +61,8 @@ class MetaConversionsService
             return;
         }
 
+        // Every eligible new sale also reports the standard Subscribe event.
+        // Preserve payment time so retries never import pre-rollout sales.
         $events = ['Purchase' => 'purchase:order:'.$order->id];
         $subscribeStartedAt = $order->exists
             ? (DB::table('meta_purchase_recovery_state')->where('id', 1)->first()?->subscribe_started_at ?? null)

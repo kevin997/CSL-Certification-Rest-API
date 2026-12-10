@@ -177,6 +177,22 @@ class MetaPurchaseDeliveryTest extends TestCase
         Http::assertNotSent(fn ($request) => $request['data'][0]['event_name'] === 'Subscribe');
     }
 
+    public function test_subscribe_migration_reapplication_preserves_cutover_and_delivery_history(): void
+    {
+        $cutover = now()->subHour()->toDateTimeString();
+        DB::table('meta_purchase_recovery_state')->update(['subscribe_started_at' => $cutover]);
+        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
+        app(MetaConversionsService::class)->purchase($this->order);
+        $migration = require database_path('migrations/2026_12_10_120000_add_subscribe_purchase_delivery_tracking.php');
+        $migration->down();
+        $migration->up();
+        $migration->up();
+        $this->assertSame($cutover, DB::table('meta_purchase_recovery_state')->value('subscribe_started_at'));
+        $this->assertSame(2, DB::table('meta_subscribe_deliveries')->whereNotNull('delivered_at')->count());
+        app(MetaConversionsService::class)->purchase($this->order);
+        Http::assertSentCount(4);
+    }
+
     public function test_old_purchase_replays_never_refresh_event_time(): void
     {
         $this->order->transactions()->update(['paid_at' => now()->subDays(3)]);
