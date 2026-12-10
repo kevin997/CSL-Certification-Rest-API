@@ -11,6 +11,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 class MetaPurchaseDeliveryTest extends TestCase
@@ -96,9 +97,84 @@ class MetaPurchaseDeliveryTest extends TestCase
         $this->order->transactions()->update(['paid_at' => now()->addSecond()]);
         $this->travel(2)->seconds();
         $this->artisan('meta:reconcile-purchases')->assertSuccessful();
-        Http::assertSentCount(2);
+        Http::assertSentCount(4);
+        $this->artisan('meta:reconcile-purchases')->assertSuccessful();
+        Http::assertSentCount(4);
+    }
+
+    public function test_subscribe_retries_independently_after_purchase_succeeds(): void
+    {
+        DB::table('meta_purchase_recovery_state')->update(['subscribe_started_at' => now()->subHour()]);
+        Http::fake(function ($request) {
+            return $request['data'][0]['event_name'] === 'Subscribe' && str_contains($request->url(), '/654321/events')
+                ? Http::response(['error' => ['code' => 190]], 400)
+                : Http::response(['events_received' => 1]);
+        });
+        try {
+            app(MetaConversionsService::class)->purchase($this->order);
+            $this->fail('A rejected subscription must remain retryable.');
+        } catch (\RuntimeException) {
+        }
+        Http::assertSentCount(4);
+        $this->assertSame(2, DB::table('meta_purchase_deliveries')->whereNotNull('delivered_at')->count());
+        $this->assertSame(1, DB::table('meta_subscribe_deliveries')->whereNotNull('delivered_at')->count());
+        $paidAt = $this->order->transactions()->first()->paid_at->timestamp;
+        $this->travel(2)->minutes();
+        Http::swap(new Factory);
+        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
+        $this->artisan('meta:reconcile-purchases')->assertSuccessful();
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/654321/events')
+            && $request['data'][0]['event_name'] === 'Subscribe'
+            && $request['data'][0]['event_id'] === 'subscribe:order:'.$this->order->id
+            && $request['data'][0]['event_time'] === $paidAt
+            && $request['data'][0]['custom_data']['value'] === 6.0
+            && $request['data'][0]['custom_data']['currency'] === 'USD');
+        $this->artisan('meta:reconcile-purchases')->assertSuccessful();
+        app(MetaConversionsService::class)->purchase($this->order);
+        Http::assertSentCount(1);
+        $this->assertSame(2, DB::table('meta_subscribe_deliveries')->whereNotNull('delivered_at')->count());
+    }
+
+    public function test_purchase_failure_does_not_skip_subscribe_destinations(): void
+    {
+        DB::table('meta_purchase_recovery_state')->update(['subscribe_started_at' => now()->subHour()]);
+        Http::fake(fn ($request) => $request['data'][0]['event_name'] === 'Purchase'
+            ? Http::response(['events_received' => 0]) : Http::response(['events_received' => 1]));
+        try {
+            app(MetaConversionsService::class)->purchase($this->order);
+        } catch (\RuntimeException) {
+        }
+        Http::assertSentCount(4);
+        $this->assertSame(0, DB::table('meta_purchase_deliveries')->whereNotNull('delivered_at')->count());
+        $this->assertSame(2, DB::table('meta_subscribe_deliveries')->whereNotNull('delivered_at')->count());
+    }
+
+    public function test_legacy_purchase_retry_after_cutover_never_backfills_subscribe(): void
+    {
+        DB::table('meta_purchase_recovery_state')->update(['started_at' => now(), 'subscribe_started_at' => now()]);
+        DB::table('meta_purchase_deliveries')->insert([
+            'order_id' => $this->order->id, 'pixel_id' => '123456',
+            'event_time' => $this->order->transactions()->first()->paid_at,
+            'available_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
         $this->artisan('meta:reconcile-purchases')->assertSuccessful();
         Http::assertSentCount(2);
+        Http::assertNotSent(fn ($request) => $request['data'][0]['event_name'] === 'Subscribe');
+        $this->assertDatabaseCount('meta_subscribe_deliveries', 0);
+    }
+
+    public function test_workers_and_reconciliation_still_report_purchase_before_subscribe_migration(): void
+    {
+        Schema::drop('meta_subscribe_deliveries');
+        Schema::table('meta_purchase_recovery_state', fn ($table) => $table->dropColumn('subscribe_started_at'));
+        DB::table('meta_purchase_recovery_state')->update(['started_at' => now()->subDay()]);
+        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
+        app(MetaConversionsService::class)->purchase($this->order);
+        $this->artisan('meta:reconcile-purchases')->assertSuccessful();
+        Http::assertSentCount(2);
+        Http::assertNotSent(fn ($request) => $request['data'][0]['event_name'] === 'Subscribe');
     }
 
     public function test_old_purchase_replays_never_refresh_event_time(): void

@@ -13,6 +13,7 @@ use App\Models\Transaction;
 use App\Models\User;
 use App\Services\MetaConversionsService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -218,7 +219,7 @@ class MetaConversionsServiceTest extends TestCase
         $payment->update(['amount' => 8.38, 'total_amount' => 8.38]);
         $meta->purchase($this->order);
         $meta->purchase($this->order);
-        Http::assertSentCount(1);
+        Http::assertSentCount(2);
         Http::assertSent(fn (Request $request) => $request['data'][0]['event_name'] === 'Purchase'
             && $request['data'][0]['event_id'] === 'purchase:order:'.$this->order->id
             && $request['data'][0]['user_data']['em'] === hash('sha256', 'buyer@example.test'));
@@ -274,7 +275,7 @@ class MetaConversionsServiceTest extends TestCase
         // of whether the visitor answered the removed opt-in.
         $this->artisan('meta:reconcile-purchases')->expectsOutput('Reconciled 1 confirmed paid orders.')->assertSuccessful();
         $this->artisan('meta:reconcile-purchases')->expectsOutput('Reconciled 0 confirmed paid orders.')->assertSuccessful();
-        Http::assertSentCount(1);
+        Http::assertSentCount(2);
         Http::assertSent(fn (Request $request) => str_contains($request->url(), '/1636552768056179/events'));
     }
 
@@ -391,7 +392,7 @@ class MetaConversionsServiceTest extends TestCase
         }
         $meta->purchase($this->order->fresh());
         $meta->purchase($this->order->fresh());
-        Http::assertSentCount(12);
+        Http::assertSentCount(15);
         Http::assertSent(fn (Request $r) => str_contains($r->url(), '/'.$third.'/events')
             && $r->hasHeader('Authorization', 'Bearer third-fixture-token')
             && $r['data'][0]['event_name'] === 'Purchase'
@@ -399,6 +400,24 @@ class MetaConversionsServiceTest extends TestCase
             && $r['data'][0]['user_data'] === ['em' => hash('sha256', 'buyer@example.test')]);
         Http::assertNotSent(fn (Request $r) => ! str_contains($r->url(), '/'.$third.'/events')
             && $r->hasHeader('Authorization', 'Bearer third-fixture-token'));
+        Http::assertSent(fn (Request $r) => str_contains($r->url(), '/'.$third.'/events')
+            && $r->hasHeader('Authorization', 'Bearer third-fixture-token')
+            && $r['data'][0]['event_name'] === 'Subscribe'
+            && $r['data'][0]['event_id'] === 'subscribe:order:'.$this->order->id
+            && $r['data'][0]['user_data'] === ['em' => hash('sha256', 'buyer@example.test')]);
+
+        // A missing partner Subscribe is recovered even after all Purchase and
+        // primary Subscribe deliveries have been accepted.
+        DB::table('meta_subscribe_deliveries')->where('pixel_id', $third)->delete();
+        Http::swap(new Factory);
+        Http::fake(['graph.facebook.com/*' => Http::response(['events_received' => 1])]);
+        $this->artisan('meta:reconcile-purchases')->assertSuccessful();
+        Http::assertSentCount(1);
+        Http::assertSent(fn (Request $r) => str_contains($r->url(), '/'.$third.'/events')
+            && $r['data'][0]['event_name'] === 'Subscribe');
+        $this->artisan('meta:reconcile-purchases')->assertSuccessful();
+        Http::assertSentCount(1);
+
     }
 
     public function test_partner_destination_cannot_be_enabled_without_an_exact_live_bootcamps_scope(): void

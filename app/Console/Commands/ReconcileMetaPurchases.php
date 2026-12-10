@@ -6,6 +6,7 @@ use App\Models\Order;
 use App\Models\SalesFormSubmission;
 use App\Models\Transaction;
 use App\Services\MetaConversionsService;
+use Carbon\Carbon;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -25,20 +26,26 @@ class ReconcileMetaPurchases extends Command
         }
         $formPixels = $meta->attributionPixelIds();
         $partnerPixel = $meta->bootcampsPartnerPixel();
-        $cutover = DB::table('meta_purchase_recovery_state')->where('id', 1)->value('started_at');
+        $recovery = DB::table('meta_purchase_recovery_state')->where('id', 1)->first();
+        $cutover = $recovery?->started_at;
+        $subscribeStartedAt = $recovery?->subscribe_started_at ?? null;
         $since = max((string) $cutover, now()->subHours(47)->toDateTimeString());
         $orders = Order::withoutGlobalScopes()->where('total_amount', '>', 0)
             ->whereHas('transactions', fn ($query) => $query->withoutGlobalScopes()
                 ->where('status', Transaction::STATUS_COMPLETED)->where('total_amount', '>', 0)
                 ->where('paid_at', '>=', now()->subHours(47)))
-            ->where(function ($query) use ($since) {
+            ->where(function ($query) use ($since, $subscribeStartedAt) {
                 $query->whereHas('transactions', fn ($paid) => $paid->withoutGlobalScopes()
                     ->where('status', Transaction::STATUS_COMPLETED)->where('total_amount', '>', 0)
                     ->where('paid_at', '>=', $since))
                     ->orWhereExists(fn ($pending) => $pending->selectRaw('1')->from('meta_purchase_deliveries')
                         ->whereColumn('order_id', 'orders.id')->whereNull('delivered_at'));
+                if ($subscribeStartedAt) {
+                    $query->orWhereExists(fn ($pending) => $pending->selectRaw('1')->from('meta_subscribe_deliveries')
+                        ->whereColumn('order_id', 'orders.id')->whereNull('delivered_at'));
+                }
             })
-            ->where(function ($destinations) use ($pixels, $formPixels, $meta, $partnerPixel) {
+            ->where(function ($destinations) use ($pixels, $formPixels, $meta, $partnerPixel, $subscribeStartedAt) {
                 $destinations->where(function ($legacy) use ($pixels) {
                     $legacy->whereNull('sales_form_submission_id')->where('type', '!=', Order::TYPE_SALES_FORM);
                     $this->whereUndelivered($legacy, $pixels);
@@ -56,8 +63,18 @@ class ReconcileMetaPurchases extends Command
                     });
                 }
 
+                if ($partnerPixel !== null && $subscribeStartedAt) {
+                    $destinations->orWhere(function ($partner) use ($partnerPixel) {
+                        $partner->whereNotNull('sales_form_submission_id')
+                            ->whereExists(fn ($pending) => $pending->selectRaw('1')->from('meta_subscribe_deliveries')
+                                ->whereColumn('order_id', 'orders.id')->where('pixel_id', $partnerPixel)
+                                ->whereNull('delivered_at')->where('available_at', '<=', now())
+                                ->where('attempts', '<', 20));
+                    });
+                }
+
                 if ($formPixels !== []) {
-                    $destinations->orWhere(function ($forms) use ($formPixels, $meta) {
+                    $destinations->orWhere(function ($forms) use ($formPixels, $meta, $partnerPixel) {
                         $forms->whereNotNull('sales_form_submission_id')
                             ->whereHas('salesFormSubmission', function ($submission) use ($meta) {
                                 $submission->withoutGlobalScopes()
@@ -72,7 +89,7 @@ class ReconcileMetaPurchases extends Command
                             ->where('paid_at', '>=', now()->subHours(47))->whereNotNull('verified_at')
                             ->whereColumn('transactions.currency', 'orders.currency')
                             ->whereColumn('transactions.amount', 'orders.total_amount'));
-                        $this->whereUndelivered($forms, $formPixels);
+                        $this->whereUndelivered($forms, $formPixels, $partnerPixel);
                     });
                 }
             })
@@ -96,14 +113,39 @@ class ReconcileMetaPurchases extends Command
         return self::SUCCESS;
     }
 
-    private function whereUndelivered($orders, array $pixels): void
+    private function whereUndelivered($orders, array $pixels, ?string $subscribePartner = null): void
     {
-        $orders->where(function ($query) use ($pixels) {
-            foreach ($pixels as $pixel) {
-                $query->orWhereNotExists(fn ($delivered) => $delivered->selectRaw('1')->from('meta_purchase_deliveries')
-                    ->whereColumn('order_id', 'orders.id')->where('pixel_id', $pixel)
-                    ->where(fn ($settled) => $settled->whereNotNull('delivered_at')
-                        ->orWhere('available_at', '>', now())->orWhere('attempts', '>=', 20)));
+        $orders->where(function ($query) use ($pixels, $subscribePartner) {
+            $subscribeStartedAt = (DB::table('meta_purchase_recovery_state')->where('id', 1)->first()?->subscribe_started_at ?? null);
+            foreach (['Purchase', 'Subscribe'] as $eventName) {
+                foreach ($eventName === 'Subscribe' && $subscribePartner ? [...$pixels, $subscribePartner] : $pixels as $pixel) {
+                    if ($eventName === 'Subscribe' && ! $subscribeStartedAt) {
+                        continue;
+                    }
+                    $query->orWhere(function ($event) use ($pixel, $eventName, $subscribeStartedAt, $subscribePartner) {
+                        if ($eventName === 'Subscribe') {
+                            $event->whereHas('transactions', fn ($payment) => $payment->withoutGlobalScopes()
+                                ->where('status', Transaction::STATUS_COMPLETED)->where('total_amount', '>', 0)
+                                ->where('paid_at', '>=', $subscribeStartedAt));
+                        }
+                        if ($pixel === $subscribePartner) {
+                            $partnerStart = Carbon::parse(config('services.meta_conversions.bootcamps_partner_start_at'));
+                            $event->where('orders.environment_id', config('services.meta_conversions.bootcamps_partner_environment_id', 15))
+                                ->whereHas('salesFormSubmission', fn ($submission) => $submission->withoutGlobalScopes()
+                                    ->where('created_at', '>=', $partnerStart)
+                                    ->whereHas('environment', fn ($environment) => $environment
+                                        ->whereNotNull('domain_verified_at')->where('primary_domain', 'bootcamps.csl-brands.com')))
+                                ->whereHas('transactions', fn ($payment) => $payment->withoutGlobalScopes()
+                                    ->where('status', Transaction::STATUS_COMPLETED)->where('total_amount', '>', 0)
+                                    ->where('paid_at', '>=', $partnerStart));
+                        }
+                        $table = $eventName === 'Subscribe' ? 'meta_subscribe_deliveries' : 'meta_purchase_deliveries';
+                        $event->whereNotExists(fn ($delivered) => $delivered->selectRaw('1')->from($table)
+                            ->whereColumn('order_id', 'orders.id')->where('pixel_id', $pixel)
+                            ->where(fn ($settled) => $settled->whereNotNull('delivered_at')
+                                ->orWhere('available_at', '>', now())->orWhere('attempts', '>=', 20)));
+                    });
+                }
             }
         });
     }

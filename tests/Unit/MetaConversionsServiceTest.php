@@ -39,6 +39,10 @@ class MetaConversionsServiceTest extends TestCase
         $order->status = Order::STATUS_COMPLETED;
         $service->purchase($order);
 
+        Http::assertSentCount(2);
+        Http::assertSent(fn ($request) => $request['data'][0]['event_name'] === 'Subscribe'
+            && $request['data'][0]['event_id'] === 'subscribe:order:42');
+
         Http::assertSent(function ($request) {
             $event = $request['data'][0];
 
