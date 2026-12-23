@@ -638,6 +638,7 @@ class CourseController extends Controller
         // Create course
         $course = new Course();
         $course->title = $request->title;
+        $course->course_code = $validator->validated()['course_code'] ?? null;
         $course->slug = $slug; // Set the generated slug
         $course->description = $request->description;
         $course->template_id = $request->template_id;
@@ -785,6 +786,10 @@ class CourseController extends Controller
         }
 
         // Update course fields
+        $validated = $validator->validated();
+        if (array_key_exists('course_code', $validated)) {
+            $course->course_code = $validated['course_code'];
+        }
         if ($request->has('title')) $course->title = $request->title;
         if ($request->has('description')) $course->description = $request->description;
         if ($request->has('template_id')) $course->template_id = $request->template_id;
